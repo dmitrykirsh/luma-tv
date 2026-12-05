@@ -1341,8 +1341,14 @@ async function tmFindRaw(d) {
   if (!found) return null;
   const x = await detail(found.id);
   if (anime && d._ao) return tvAnimeTmdbArt(d,x,kind);
-  const safeOverview=!anime&&Number(d.year)&&Math.abs(Number(d.year)-Number(String(x.first_air_date||x.release_date||'').slice(0,4)))<=1&&names.some(n=>nrm(n)&&[x.name,x.original_name,x.title,x.original_title].some(v=>nrm(v)===nrm(n)))?String(x.overview||'').trim():'';
-  return tmdbArt(x,kind,safeOverview);
+  const year = Number(d.year);
+  const releaseYear = Number(String(x.first_air_date || x.release_date || '').slice(0, 4));
+  const sameTitle = names.some(name => nrm(name) && [x.name,x.original_name,x.title,x.original_title].some(title => nrm(title) === nrm(name)));
+  const safeOverview = !anime && year && Math.abs(year - releaseYear) <= 1 && sameTitle ? String(x.overview || '').trim() : '';
+  const art = tmdbArt(x, kind, safeOverview);
+  if (!anime && x.id === Number(found.id) && year > 0 && releaseYear === year && sameTitle &&
+      /^\/[a-z\d_-]+\.(?:jpe?g|png|webp)$/i.test(x.poster_path || '')) art.exactTitlePoster = x.poster_path;
+  return art;
 }
 function tmdbArt(x,kind,overview) {
   const bds = (x.images?.backdrops || []).slice().sort((a, b) => b.vote_average - a.vote_average).slice(0, 14).map((b) => b.file_path);

@@ -256,6 +256,13 @@ window.lightboxBack = () => { const b = $('#lbx'); if (!b || b.classList.contain
 /* ---------- страница ---------- */
 let DX = null;   // состояние открытой страницы
 const preImg = (u) => new Promise((res) => { if (!u) return res(''); const i = new Image(); i.onload = () => res(u); i.onerror = () => res(''); i.src = u; });
+function loadExactTitlePoster(art) {
+  if (!art.exactTitlePoster) return Promise.resolve('');
+  return art._titlePosterPromise ||= preImg(TMI(art.exactTitlePoster, 'w500')).then(url => {
+    if (!url) delete art._titlePosterPromise;
+    return url;
+  });
+}
 async function cinemetaArt(imdb,kind) {
   if(!/^tt\d{5,12}$/.test(String(imdb||''))||!['tv','movie'].includes(kind))return null;
   try {const url='https://v3-cinemeta.strem.io/meta/'+(kind==='tv'?'series':'movie')+'/'+imdb+'.json',r=await fetch(tvPx(url,'Luma/2.16','',true),{signal:AbortSignal.timeout(6000)});if(!r.ok)return null;const m=(await r.json()).meta;if(m?.id!==imdb)return null;const safe=x=>{try{let u=new URL(x);return u.protocol==='https:'&&u.hostname==='images.metahub.space'?u.href:''}catch{return ''}};return {logo:safe(m.logo),background:safe(m.background)};}catch{return null;}
@@ -268,11 +275,12 @@ async function detailsPrefetch(d) {
   if(T.imdb&&(!T.logo||!T.backdrop)){const art=await (T._cinemetaPromise ||= cinemetaArt(T.imdb,T.kind));T.cinemetaLogo=art?.logo||'';T.cinemetaBackdrop=art?.background||'';}
   if(T.logo)d._pauseLogo=TMI(T.logo,'w500');
   else if(T.cinemetaLogo)d._pauseLogo=T.cinemetaLogo;
-  await Promise.all([
+  const [titlePoster] = await Promise.all([
+    loadExactTitlePoster(T),
     preImg(T.backdrop ? TMI(T.backdrop, 'w1280') : T.cinemetaBackdrop||''), preImg(d._pauseLogo||''),
     T.kind === 'movie' ? lbRating(T.tmdb).catch(() => null) : null, omdbRatings(T.imdb).catch(() => null)
   ]);
-  return T;
+  return titlePoster;
 }
 function tvEpisodeSources(d,seasons,season,episode) {
   pickDlg(episode ? `Сезон ${season} · серия ${episode}` : 'Источники просмотра', [
@@ -310,8 +318,9 @@ async function renderDetails2(r, t) {
   view.innerHTML = '<div class="empty"><div class="spin"></div></div>';
   const d = await info(r.id);
   if (!alive(t)) return;
-  await Promise.race([detailsPrefetch(d), wait(3500)]);
+  const titlePoster = await Promise.race([detailsPrefetch(d), wait(3500)]);
   if (!alive(t)) return;
+  if (titlePoster) d.poster = titlePoster;
   const inf = d.info || {}, seasons = seasonsOf(d), serial = seasons.length > 0;
   const last = S.history.find((h) => h.id === d.id);
   if(d._ao) { const pref=tvAoWatchPref(d); if(last?.source==='reserve' || (!last && pref.mode==='reserve')) d._aoSource='reserve'; d._aoSelectedVoice=last?.voice||pref.voice||''; }
@@ -335,7 +344,7 @@ async function renderDetails2(r, t) {
   tabs.push(['trailers', 'Трейлеры']);
   if ((people.actors || []).length || (people.directors || []).length) tabs.push(['cast', 'Актёры']);
   tabs.push(['more', 'Похожее']);
-  view.innerHTML = `<div class="page"><div class="dbg" id="dbg"></div><div class="dshade"></div><div class="det"><div class="dp"><img src="${esc(posterOf(d))}" alt="" onerror="detPoster(this)"></div><div class="di">
+  view.innerHTML = `<div class="page"><div class="dbg" id="dbg"></div><div class="dshade"></div><div class="det"><div class="dp"><img src="${esc(titlePoster || posterOf(d))}" alt="" onerror="detPoster(this)"></div><div class="di">
     <div class="ty">${esc(TYPES[d.type] || '')}${inf.age ? ' · ' + esc(inf.age) + '+' : ''}</div>
     <h1 id="dTitle">${esc(d.name)}</h1>${d._ao && /\[(?:ТВ|TV)[^\]]+\]/i.test(d.name||'')?`<div class="anime-edition">${esc(d.name)}</div>`:''}<div class="orig">${esc(d.origin_name || inf.name_eng || '')}</div>
     <div class="meta"><span>${d.year || ''}</span>${inf.time ? `<span>•</span><span>${esc(inf.time)}</span>` : ''}${serial && !(d._ao&&seasons.length===1) ? `<span>•</span><span>${seasons.length} сез.</span>` : ''}
@@ -551,6 +560,12 @@ async function detailsEnhance(d, t) {
   if (!T) { DX.recsP = Promise.resolve(null); return; }
   if(T.imdb&&(!T.logo||!T.backdrop)){const art=await (T._cinemetaPromise ||= cinemetaArt(T.imdb,T.kind));if (!DX || DX.token !== t || !alive(t)) return;T.cinemetaLogo=art?.logo||'';T.cinemetaBackdrop=art?.background||'';}
   DX.T = T; DX.shots = T.shots || [];
+  loadExactTitlePoster(T).then(url => {
+    if (!url || DX?.d !== d || !alive(t)) return;
+    d.poster = url;
+    const poster = $('.det .dp img');
+    if (poster && poster.src !== url) poster.src = url;
+  });
   if (!tvAnimeTitle(d) && tvHasContinuity(T.record,T.kind) && !$('[data-dtab=filmSeries]')) {
     $('#dTabs [data-dtab=trailers]')?.insertAdjacentHTML('beforebegin','<button class="chip f" tabindex="-1" data-dtab="filmSeries" data-k="tab:filmSeries" aria-pressed="false">Порядок франшизы</button>');
     if (route.detailTab === 'filmSeries') selectTab('filmSeries');
@@ -623,8 +638,8 @@ document.addEventListener('keydown',e=>{const el=e.target.closest?.('.tv-charact
 // постер на странице фильма не загрузился: запасной (страница фильма, затем TMDB)
 window.detPoster = async (img) => {
   img.onerror = null; if (!DX || !DX.d) return;
-  const d = DX.d, url = await findPoster(d.id, d.name, d.year, img.src, d.type);
-  if (url && DX && DX.d === d) { posterFix[d.id] = url; try { localStorage.setItem('luma.tv.pfix', JSON.stringify(posterFix)); } catch {} img.src = url; feedPublish(); }
+  const d = DX.d, failedSrc = img.src, url = await findPoster(d.id, d.name, d.year, failedSrc, d.type);
+  if (url && DX?.d === d && img.isConnected && img.src === failedSrc) { posterFix[d.id] = url; try { localStorage.setItem('luma.tv.pfix', JSON.stringify(posterFix)); } catch {} img.src = url; feedPublish(); }
 };
 
 document.addEventListener('click',e=>{const b=e.target.closest('[data-aofaq]');if(!b)return;const answer=b.parentElement.querySelector('.ao-faq-answer'),open=b.getAttribute('aria-expanded')==='true';b.setAttribute('aria-expanded',String(!open));answer.classList.toggle('hidden',open);});

@@ -45,7 +45,11 @@ class NativePlayer(private val activity: Activity, private val root: FrameLayout
     private var gen = 0
     @Volatile private var subtitleShiftUs = 0L
     private val reserveHttp by lazy {
-        OkHttpClient.Builder().connectTimeout(12, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
+        OkHttpClient.Builder()
+            .dns(ReserveCdnDns())
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .build()
     }
     private val reservePlaylistHttp by lazy {
         reserveHttp.newBuilder().callTimeout(2500, TimeUnit.MILLISECONDS).build()

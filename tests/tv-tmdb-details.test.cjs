@@ -87,6 +87,32 @@ test('Legacy backup movie ids restore current favorites, history, source progres
   assert.equal(S.extra.sourceHistory['vk~1_2~tmdb:movie:17'].id,'tmdb:movie:17');
 });
 
+test('legacy details prefer only a verified title-and-year poster and retain the source on load failure', async () => {
+  const current = {id:270572,name:'Повелитель мух',original_name:'Lord of the Flies',first_air_date:'2026-02-08',poster_path:'/series-poster.jpg'};
+  const legacy = {id:88459,name:current.name,origin_name:current.original_name,type:3,year:2026};
+  const images = [];
+  const context = vm.createContext({
+    TV_TYPES:[3,4,5,7], nrm:value=>String(value||'').toLowerCase(),
+    tmdb:async url=>url.startsWith('/search/') ? {results:[current]} : context.detail,
+    detail:current, legacy, TMI:(file,size)=>size+file,
+    preImg:async url=>{images.push(url);return images.length===1?'':url;},
+  });
+  const details = fs.readFileSync(path.join(__dirname,'../app/src/main/assets/details.js'),'utf8');
+  const prepare = details.match(/^function loadExactTitlePoster\([\s\S]*?^}/m)[0];
+  vm.runInContext(['tmdbSelectMatch','tmFindRaw','tmdbArt'].map(declaration).join('\n') + '\n' + prepare,context);
+  context.art = await vm.runInContext('tmFindRaw(legacy)',context);
+  assert.equal(context.art.exactTitlePoster,'/series-poster.jpg');
+  assert.equal(await vm.runInContext('loadExactTitlePoster(art)',context),'');
+  assert.equal(await vm.runInContext('loadExactTitlePoster(art)',context),'w500/series-poster.jpg');
+  assert.equal(await vm.runInContext('loadExactTitlePoster(art)',context),'w500/series-poster.jpg');
+  assert.deepEqual(images,['w500/series-poster.jpg','w500/series-poster.jpg']);
+  for (const altered of [{id:3},{first_air_date:'2025-02-08'},{name:'Another Show',original_name:'Different Title'}]) {
+    context.detail = {...current,...altered};
+    const art = await vm.runInContext('tmFindRaw(legacy)',context);
+    assert.equal(art.exactTitlePoster,undefined);
+  }
+});
+
 test('long-OK history removal keeps saved positions and rejects a stale synced history entry', () => {
   const now = Date.now(), id = 'tmdb:tv:17';
   const history = {id,ts:now}, progress = {

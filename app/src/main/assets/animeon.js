@@ -4,8 +4,9 @@
 // (как api_failover у них в приложении). Подробности: ../animeon-api.md
 function initAnimeon({ ipcMain, getStore, saveStore }) {
   const HOSTS = ['https://api.animeon.cloud', 'https://api.animeon.co'];
+  const SCREENSHOT_CDN = 'https://ab18cf62-4b99-4613-a8c1-c801eda74545.selcdn.net';
   const cache = new Map();   // url -> { t, v }
-  // постеры и кадры (/media/anime/poster/…) отдаёт тот же API-домен, что и данные
+  // Постеры и JPEG-кадры /media/anime/ доступны с API-домена.
   const media = () => getStore().animeonHost || HOSTS[0];
 
   const abs = (u) => {
@@ -58,10 +59,17 @@ function initAnimeon({ ipcMain, getStore, saveStore }) {
     const faq = Array.isArray(seo.faq) ? seo.faq.filter(x => typeof x?.q === 'string' && x.q.trim() && typeof x?.a === 'string' && x.a.trim()).slice(0,12).map(x=>({question:x.q.trim().slice(0,500),answer:x.a.trim().slice(0,4000)})) : [];
     const voices = {};
     const epSet = new Set();
-    const stills = [...new Set(Object.values(c.episode_screenshots || {})
-      .flatMap((items) => Array.isArray(items) ? items : [])
-      .map(abs)
-      .filter(Boolean))].slice(0, 12);
+    const episodeStillAlternatives = {};
+    for (const [ep, images] of Object.entries(c.episode_screenshots || {})) {
+      if (!/^\d+$/.test(ep) || !Array.isArray(images)) continue;
+      const urls = images.filter(path => typeof path === 'string').map(path => {
+        // AnimeOn публикует WebP-кадры /media/vst/ на своём CDN без префикса /media.
+        return path.startsWith('/media/vst/') ? SCREENSHOT_CDN + path.slice('/media'.length) : abs(path);
+      }).filter(url => /^https:\/\//i.test(url));
+      if (urls.length) episodeStillAlternatives[ep] = [...new Set(urls)].slice(0, 5);
+    }
+    const episodeStills = Object.fromEntries(Object.entries(episodeStillAlternatives).map(([ep, urls]) => [ep, urls[0]]));
+    const stills = [...new Set(Object.values(episodeStillAlternatives).flat())].slice(0, 12);
     for (const [voice, v] of Object.entries(tr)) {
       const eps = (v && v.episodes) || {};
       const map = {};
@@ -114,8 +122,8 @@ function initAnimeon({ ipcMain, getStore, saveStore }) {
       kodikId: c.kodik_id || '',
       trailer: c.trailer_id || '',
       stills,                 // кадры серий для «живого» фона карточки
-      episodeStills: Object.fromEntries(Object.entries(c.episode_screenshots || {}).filter(([ep, images]) => /^\d+$/.test(ep) && Array.isArray(images) && images.length).map(([ep, images]) => [ep, abs(images[0])]).filter(([, url]) => /^https:\/\//i.test(url))),
-      episodeStillAlternatives: Object.fromEntries(Object.entries(c.episode_screenshots || {}).filter(([ep, images]) => /^\d+$/.test(ep) && Array.isArray(images)).map(([ep, images]) => [ep, [...new Set(images.filter(url => typeof url === 'string').map(abs).filter(url => /^https:\/\//i.test(url)))].slice(0, 5)]).filter(([, images]) => images.length)),
+      episodeStills,
+      episodeStillAlternatives,
       episodesAvailable: c.episodes_available || episodes.length,
       episodes,                 // [1,2,…] — объединение серий всех озвучек
       voices,                   // { 'AniDUB': { '1': 'https://kodikplayer.com/…', … } }

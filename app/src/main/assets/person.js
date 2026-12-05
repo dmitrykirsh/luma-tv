@@ -1,5 +1,5 @@
 'use strict';
-/* ================= Страница человека: биография и фильмография из TMDB, сопоставленная с каталогом ================= */
+/* ================= Страница человека: биография и фильмография из TMDB ================= */
 window.RENDER = window.RENDER || {};
 const ROLE_RU = { actor: 'Актёр', director: 'Режиссёр', crew: 'Съёмочная группа', acting: 'Актёр', directing: 'Режиссёр', writing: 'Сценарист', production: 'Продюсер' };
 const plural = (n, a, b, c) => { const m = n % 100, d = n % 10; return m > 10 && m < 20 ? c : d === 1 ? a : d > 1 && d < 5 ? b : c; };
@@ -24,14 +24,21 @@ async function personGet({ lift, tmdb: tid }) {
   }
   let credits = null;
   if (tmHas() && tmdbId) {
-    const d = await tmdb('/person/' + tmdbId, { append_to_response: 'combined_credits' });
-    if (!meta) meta = { name: d.name, photo: '', photoTmdb: d.profile_path || '', bio: d.biography || '', birthday: d.birthday || '', deathday: d.deathday || '', place: d.place_of_birth || '', roles: [d.known_for_department], counts: null };
-    else if (!meta.photo && d.profile_path) meta.photoTmdb = d.profile_path;
-    const cc = d.combined_credits || {};
-    credits = {
-      actor: pnByPop(pnUniq((cc.cast || []).filter((x) => !PN_NOISE(x)))).slice(0, 160),
-      director: pnByPop(pnUniq((cc.crew || []).filter((x) => x.job === 'Director'))).slice(0, 80)
-    };
+    const d = await tmdb('/person/' + tmdbId, { append_to_response: 'combined_credits' }).catch(error => { if (!meta) throw error; return null; });
+    if (d) {
+      if (!meta) meta = { name: d.name, photo: '', photoTmdb: '', bio: '', birthday: d.birthday || '', deathday: d.deathday || '', place: d.place_of_birth || '', roles: [d.known_for_department], counts: null };
+      if (!meta.photo) meta.photoTmdb = d.profile_path || '';
+      meta.bio ||= d.biography || '';
+      const cc = d.combined_credits || {};
+      credits = {
+        actor: pnByPop(pnUniq((cc.cast || []).filter((x) => !PN_NOISE(x)))).slice(0, 160),
+        director: pnByPop(pnUniq((cc.crew || []).filter((x) => x.job === 'Director'))).slice(0, 80)
+      };
+      if (!meta.bio) {
+        const english = await tmdb('/person/' + tmdbId,{language:'en-US'}).catch(() => null);
+        meta.bio = english?.biography || '';
+      }
+    }
   }
   if (!meta) throw new Error('NOT_FOUND');
   return { person: meta, credits };
@@ -40,64 +47,48 @@ async function personGet({ lift, tmdb: tid }) {
 async function renderPerson(r, t) {
   view.innerHTML = '<div class="empty"><div class="spin"></div></div>';
   let res;
-  try { res = await personGet({ lift: r.lift, tmdb: r.tmdb }); } catch { if (alive(t)) view.innerHTML = '<div class="empty"><b>Не получилось открыть страницу</b>Проверьте интернет и попробуйте ещё раз</div>'; return; }
+  res = await personGet({ lift: r.lift, tmdb: r.tmdb });
   if (!alive(t)) return;
   const p = res.person, credits = res.credits;
   const photo = p.photo || (p.photoTmdb ? TMI(p.photoTmdb, 'w342') : '');
   const roles = [...new Set((p.roles || []).map((x) => ROLE_RU[String(x).toLowerCase()]).filter(Boolean))];
   const modes = [];
   if (credits) { if (credits.actor.length) modes.push(['actor', 'Фильмография']); if (credits.director.length) modes.push(['director', 'Режиссёр']); }
-  const bio = (p.bio || '').replace(/^[^\wА-Яа-яЁё]+/, '');
+  const bio = (p.bio || '').trim();
   view.innerHTML = `<div class="page person-page"><div class="phead"><div class="pphoto">${photo ? `<img src="${esc(photo)}" alt="">` : `<span>${esc((p.name || '?')[0])}</span>`}</div>
     <div class="pinfo"><div class="person-kicker">${esc(roles.join(' · ') || 'Персона')}</div><h1 class="pname">${esc(p.name)}</h1>
     <div class="meta">${p.birthday ? `<span>${esc(ageText(p.birthday, p.deathday))}</span>` : ''}${p.place ? `<span>•</span><span>${esc(p.place)}</span>` : ''}</div>
-    ${bio ? `<div class="blk f pbio" role="button" aria-expanded="false" aria-label="Биография: раскрыть или свернуть" tabindex="-1" data-k="bio" data-act="bio"><span class="pbio-text">${esc(bio)}</span></div>` : ''}</div></div><div id="pBody"></div></div>`;
+    ${bio ? `<div class="blk f pbio${r.bioOpen ? ' open' : ''}" role="button" aria-expanded="${!!r.bioOpen}" aria-label="Биография: раскрыть или свернуть" tabindex="-1" data-k="bio" data-act="bio"><span class="pbio-text">${esc(bio)}</span></div>` : ''}</div></div><div id="pBody"></div></div>`;
   const body = $('#pBody');
   if (!credits) {
     const cnt = p.counts ? `<p style="margin-top:8px;color:var(--muted)">В базе: ${p.counts.actor} ${plural(p.counts.actor, 'роль', 'роли', 'ролей')} и ${p.counts.director} ${plural(p.counts.director, 'режиссёрская работа', 'режиссёрские работы', 'режиссёрских работ')}.</p>` : '';
-    body.innerHTML = `<div class="empty" style="text-align:left;padding:30px 48px"><b>Фильмы с участием ${esc(p.name)}</b>${tmHas() ? 'Список не нашёлся в TMDB.' : 'Список подтягивается из TMDB: ключ приезжает с резервной копией (Настройки → Перенос с телефона).'}${cnt}</div>`;
+    body.innerHTML = `<div class="empty" style="text-align:left;padding:30px 48px"><b>Фильмография пока недоступна</b>${cnt}<button class="btn f" tabindex="-1" data-person-retry="1" data-k="person:retry">Повторить</button></div>`;
     focusFirst(); return;
   }
-  const found = { actor: [], director: [] }, checked = { actor: 0, director: 0 }, started = {};
-  let mode = modes[0]?.[0] || 'actor', kind = 'all';
+  let mode = modes.some(([k]) => k === r.personMode) ? r.personMode : modes[0]?.[0] || 'actor';
+  let kind = r.personKind || 'all';
   body.innerHTML = `<div class="person-section-head"><div><span class="person-kicker">РАБОТЫ</span><h2>Фильмография</h2></div></div><div class="chips pfilters">${modes.length > 1 ? `<div class="person-filter-group">${modes.map(([k, l]) => `<button class="chip f ${k === mode ? 'on' : ''}" tabindex="-1" data-pmode="${k}" data-k="pm:${k}" aria-pressed="${k === mode}">${l} (${credits[k].length})</button>`).join('')}</div>` : ''}
     <div class="person-filter-group person-filter-kind"><span>Тип</span>${[['all', 'Всё'], ['film', 'Фильмы'], ['tv', 'Сериалы']].map(([k, l]) => `<button class="chip f ${k === kind ? 'on' : ''}" tabindex="-1" data-pkind="${k}" data-k="pk:${k}" aria-pressed="${k === kind}">${l}</button>`).join('')}</div></div>
-    <p class="lprog" id="pProg"></p><div class="grid" id="pGrid"></div>`;
-  const grid = $('#pGrid'), prog = $('#pProg');
-  const isTv = (x) => [3, 4, 5, 7].includes(x.type);
+    <div class="grid" id="pGrid"></div>`;
+  const grid = $('#pGrid');
   const paint = () => {
     const focusKey = grid.contains(document.activeElement) ? document.activeElement.dataset.k : null;
-    const list = found[mode].filter((x) => kind === 'all' || (kind === 'tv') === isTv(x));
-    grid.innerHTML = list.map((it) => cardHTML(it, 'p:' + it.id)).join('') || (checked[mode] >= credits[mode].length ? (found[mode].length && kind!=='all'?'<div class="empty" style="grid-column:1/-1"><b>В этой категории ничего не найдено</b>Выберите другой фильтр</div>':'<div class="empty" style="grid-column:1/-1"><b>В Luma пока ничего нет</b>Загляните позже</div>') : '<div class="empty" style="grid-column:1/-1"><div class="spin"></div></div>');
+    const list = credits[mode].filter(x => kind === 'all' || (kind === 'tv') === (x.media_type === 'tv'));
+    grid.innerHTML = list.map(x => { const it = tmdbCard(x); return it ? cardHTML(it,'p:' + it.id,{orig:true,sub:[it.year,x.character || x.job || TYPES[it.type]].filter(Boolean).join(' · ')}) : ''; }).join('') || '<div class="empty" style="grid-column:1/-1"><b>В этой категории пока ничего нет</b></div>';
     hookImages(grid);
     if(focusKey){const target=[...grid.querySelectorAll('.f')].find(x=>x.dataset.k===focusKey);target?.focus({preventScroll:true});}
-    const total = credits[mode].length;
-    prog.textContent = checked[mode] < total ? `Ищем в Luma… проверено ${checked[mode]} из ${total}, нашли ${found[mode].length}` : `В Luma есть ${found[mode].length} из ${total}`;
   };
-  async function run(m) {
-    if (started[m]) return; started[m] = true;
-    const list = credits[m];
-    for (let i = 0; i < list.length; i += 8) {
-      const part = list.slice(i, i + 8);
-      const got = await Promise.all(part.map((x) => tmMatchCached(x, x.media_type === 'tv' ? 'tv' : 'movie').catch(()=>null)));
-      if (!alive(t)) return;
-      const ids=new Set(found[m].map(x=>String(x.id)));for(const item of got){if(!item||ids.has(String(item.id)))continue;ids.add(String(item.id));found[m].push(item);}
-      checked[m] = Math.min(list.length, i + 8);
-      if (mode === m) { const had = grid.children.length; paint(); if (!had && found[m].length) focusFirstIn(grid); }
-    }
-    checked[m] = list.length; if (mode === m) paint();
-  }
-  window.__pn = { setMode: (m) => { mode = m; $$('[data-pmode]').forEach((b) => { const on=b.dataset.pmode===m;b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on)); }); paint(); run(m); }, setKind: (k) => { kind = k; $$('[data-pkind]').forEach((b) => { const on=b.dataset.pkind===k;b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on)); }); paint(); } };
-  paint(); run(mode);
+  window.__pn = { setMode: (m) => { r.personMode = mode = m; $$('[data-pmode]').forEach((b) => { const on=b.dataset.pmode===m;b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on)); }); paint(); }, setKind: (k) => { r.personKind = kind = k; $$('[data-pkind]').forEach((b) => { const on=b.dataset.pkind===k;b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on)); }); paint(); } };
+  paint();
   focusFirst();
 }
-const focusFirstIn = (box) => { if (!document.activeElement || document.activeElement === document.body || document.activeElement.closest?.('#pBody')) $('.f', box)?.focus({ preventScroll: true }); };
 
 document.addEventListener('click', (e) => {
   const el = e.target.closest('.f'); if (!el || route.name !== 'person') return;
   if (el.dataset.pmode) window.__pn.setMode(el.dataset.pmode);
   else if (el.dataset.pkind) window.__pn.setKind(el.dataset.pkind);
-  else if (el.dataset.act === 'bio') { el.classList.toggle('open'); el.setAttribute('aria-expanded',String(el.classList.contains('open'))); }
+  else if (el.dataset.personRetry) show(route);
+  else if (el.dataset.act === 'bio') { route.bioOpen = el.classList.toggle('open'); el.setAttribute('aria-expanded',String(route.bioOpen)); }
 });
 window.RENDER.person = renderPerson;
 

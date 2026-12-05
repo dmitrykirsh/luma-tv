@@ -117,9 +117,9 @@ function npFail(msg) {
   if (NP.d?._ao) { toast(msg); npClose(true); return; }
   if (NP.torr) { toast(msg); npClose(true); return; }
   toast(msg + ' — открываем плеер сайта');
-  const { d, seasons, season, episode } = NP;
+  const { d, seasons, season, episode, returnFocus } = NP;
   npClose(true);
-  if (npOrigPlayItem) npOrigPlayItem(d, seasons, season, episode);
+  if (npOrigPlayItem) npOrigPlayItem(d, seasons, season, episode, { returnFocus });
 }
 window.playItem = function (d, seasons, season, episode, opts) {
   if (NATIVE && NATIVE.npStart) return playItemNative(d, seasons, season, episode, opts);
@@ -146,11 +146,7 @@ function npClose(silent) {
   document.body.classList.remove('np');
   $('#np')?.classList.add('hidden'); closeNpMenu(true);
   if (silent) { window.resumeDetailBackground?.(); return; }
-  if (route.name === 'details') show(route, { scroll: view.scrollTop, focus: 'watch' });
-  else {
-    const previous = NP.returnFocus && [...document.querySelectorAll('[data-k]')].find(el => el.dataset.k === NP.returnFocus && el.getClientRects().length);
-    if (previous) previous.focus({preventScroll:true}); else focusFirst();
-  }
+  restorePlaybackFocus(NP.returnFocus);
   NP.returnFocus = '';
 }
 
@@ -334,7 +330,7 @@ function renderNpButtons() {
     <button class="npb txt f" tabindex="-1" data-np="sleep" data-k="npb:sleep">Сон${npSleepDeadline?' · '+Math.max(1,Math.ceil((npSleepDeadline-Date.now())/60000))+' мин':''}</button>
     <button class="npb txt f" tabindex="-1" data-np="speed" data-k="npb:sp">Скорость</button>`;
 }
-function npShow(preserveSubShift=false) { if (!document.activeElement?.closest('#np')) NP.returnFocus=document.activeElement?.dataset?.k||''; NP.finishedKey=''; if(preserveSubShift)npDrawCue('');else npResetExternalSub(); NP.src=null; window.pauseDetailBackground?.(); $('#np').classList.remove('hidden'); $('#np .np-pause')?.classList.add('hidden'); document.body.classList.add('np'); npApplySubSize(); npSubLast = null; window.npCue(''); }
+function npShow(preserveSubShift=false) { if ($('#np').classList.contains('hidden')) NP.returnFocus=document.activeElement?.dataset?.k||''; NP.finishedKey=''; if(preserveSubShift)npDrawCue('');else npResetExternalSub(); NP.src=null; window.pauseDetailBackground?.(); $('#np').classList.remove('hidden'); $('#np .np-pause')?.classList.add('hidden'); document.body.classList.add('np'); npApplySubSize(); npSubLast = null; window.npCue(''); }
 function npOsd(ms = 4000) { tick(); npPaintChips();
   const o = $('#np .np-osd'); if (!o) return;
   o.classList.remove('hidden'); clearTimeout(NP.osdT);
@@ -529,8 +525,8 @@ async function playTrailerNative(t) {
   NP.rutube = true;
   Object.assign(NP, { on: true, d: { id: -1, name: t.title }, seasons: [], season: null, episode: null, key: '', tr: null, torr: false, secs: [], prev:null, scrub:null, qualityApplied:false, aoAudioIndex:null, mode: 'play', menu: '', st: { p: 0, d: 0, pl: false, b: true, w: true }, lastSave: 0, subApplied: '1', audioNames: [] });
   npEnsureDom(); npShow();
-  $('#np .np-load').classList.remove('hidden'); $('#np .np-load span').textContent = t.sport ? 'Загружаем видео…' : 'Загружаем трейлер…';
-  $('#np .np-title b').textContent = t.title; $('#np .np-title span').textContent = t.sport ? (t.live ? 'Прямой эфир · Rutube' : 'Спорт · Rutube') : 'Трейлер';
+  $('#np .np-load').classList.remove('hidden'); $('#np .np-load span').textContent = 'Загружаем трейлер…';
+  $('#np .np-title b').textContent = t.title; $('#np .np-title span').textContent = 'Трейлер';
   closeNpMenu(true); renderNpButtons(); npOsd(5000);
   try {
     const r = await fetch(tvPx(`https://rutube.ru/api/play/options/${t.id}/?no_404=true&referer=${encodeURIComponent('https://rutube.ru')}`, NP_UA, 'https://rutube.ru/', true));
@@ -538,7 +534,7 @@ async function playTrailerNative(t) {
     if (token !== NP.token) return;
     const u=new URL(m3u8);if(u.protocol!=='https:'||!(u.hostname==='bl.rutube.ru'||u.hostname.endsWith('.rtbcdn.ru')))throw new Error('NO_STREAM');
     NATIVE.npStart(JSON.stringify({subtitleShiftMs:npSubShift*1000, url: m3u8, ua: NP_UA, referer: 'https://rutube.ru/', startMs: 0, subs: [] }));
-  } catch { if (token !== NP.token) return; npClose(true); if(t.sport)toast('Не удалось открыть видео Rutube');else {toast('Трейлер не открылся, пробуем плеер Rutube');openTrailerWeb(t);} }
+  } catch { if (token !== NP.token) return; npClose(true); toast('Трейлер не открылся, пробуем плеер Rutube'); openTrailerWeb(t); }
 }
 
 function npApplyAoAudio() {

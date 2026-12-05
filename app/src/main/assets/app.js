@@ -25,7 +25,6 @@ const ICONS = {
   tv: '<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8M12 17v4"/>',
   cartoon: '<circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2.5 4 2.5S16 14 16 14M9 9.5h.01M15 9.5h.01"/>',
   anime: '<path d="M4.2 12.2V10a7.8 7.8 0 0 1 15.6 0v2.2M4.2 10.8c1.7-.1 3-1.4 3.8-3.6 1.1 2.1 3 3.2 5.3 3.4-1-1-1.5-2.1-1.6-3.5 1.2 2.4 3.8 3.7 8.1 3.7M5.3 10.6v3.5c0 3 2.6 5.5 6.7 7 4.1-1.5 6.7-4 6.7-7v-3.5M4.3 12.4c-1.2 1.8-1.1 4 .2 5.7M19.7 12.4c1.2 1.8 1.1 4-.2 5.7M8 12.6c.7-.7 1.8-.7 2.5 0M13.5 12.6c.7-.7 1.8-.7 2.5 0M9.2 13.4v.7M14.8 13.4v.7M10.5 17c1 .5 2 .5 3 0"/>',
-  sport: '<circle cx="12" cy="12" r="9"/><path d="M12 7l-3 2 1 4h4l1-4-3-2zM4 10l5-1M6 19l4-6M18 19l-4-6M20 10l-5-1"/>',
   show: '<path d="M4 8h16v11H4zM8 4l4 4 4-4"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
   heart: '<path d="M12 20s-7-4.4-9-9.2C1.8 7.4 4 4 7.3 4c1.9 0 3.4 1 4.7 2.8C13.3 5 14.8 4 16.7 4 20 4 22.2 7.4 21 10.8 19 15.6 12 20 12 20z"/>',
@@ -60,7 +59,7 @@ const SECTIONS = {
   tvshows: { title: 'ТВ-шоу', cat: 'tvshows' }
 };
 const SORTS = [['popular', 'Популярное'], ['new', 'Новинки'], ['kp', 'По Кинопоиску'], ['imdb', 'По IMDb']];
-const TABS = [['home', 'Главная', 'home'], ['films', 'Фильмы', 'film'], ['series', 'Сериалы', 'tv'], ['cartoons', 'Мультфильмы', 'cartoon'], ['anime', 'Аниме', 'anime'], ['tvshows', 'ТВ-шоу', 'show'], ['tv', 'Каналы', 'live'], ['sport', 'Спорт', 'sport'], ['lists', 'Подборки', 'list'], ['mine', 'Моё', 'heart']];
+const TABS = [['home', 'Главная', 'home'], ['films', 'Фильмы', 'film'], ['series', 'Сериалы', 'tv'], ['cartoons', 'Мультфильмы', 'cartoon'], ['anime', 'Аниме', 'anime'], ['tvshows', 'ТВ-шоу', 'show'], ['tv', 'Каналы', 'live'], ['lists', 'Подборки', 'list'], ['mine', 'Моё', 'heart']];
 const RAIL = 96;   // ширина свёрнутого левого меню, px сцены
 
 /* ================= сцена: масштаб под экран ================= */
@@ -78,9 +77,71 @@ const LS = 'luma.tv';
 let S = { favs: [], history: [], progress: {}, seen: {}, secrets: {}, extra: {} };
 try { S = { ...S, ...JSON.parse(localStorage.getItem(LS) || '{}') }; } catch {}
 let saveT = 0;
-const save = () => { clearTimeout(saveT); saveT = setTimeout(() => { try { localStorage.setItem(LS, JSON.stringify(S)); } catch {} try { if (S.group && NATIVE && NATIVE.syncUpdate) NATIVE.syncUpdate(exportJson()); } catch {} feedPublish(); }, 300); };
+function writeLocalState() {
+  try { localStorage.setItem(LS, JSON.stringify(S)); return true; }
+  catch { return false; }
+}
+function save(immediate = false) {
+  clearTimeout(saveT);
+  const stored = immediate && writeLocalState();
+  saveT = setTimeout(() => {
+    if (!stored) writeLocalState();
+    try { if (S.group && NATIVE?.syncUpdate) NATIVE.syncUpdate(exportJson()); } catch {}
+    feedPublish();
+  }, 300);
+  return stored;
+}
 const mergeFavorites = list => {const m=new Map();for(const x of list)if(x&&x.id!=null){const id=String(x.id),old=m.get(id);if(!old||Number(x.at||0)>Number(old.at||0))m.set(id,x);}return [...m.values()];};
 const mergeSavedLists = list => {const m=new Map();for(const x of list)if(x&&x.url){const old=m.get(x.url);if(!old||Number(x.at||0)>Number(old.at||0))m.set(x.url,x);}return [...m.values()];};
+
+function normalizeLegacyTmdbKey(value) {
+  if (typeof value !== 'string') return value;
+  return value.replace(/^((?:(?:vk|rutube)~[^~]+~|[fh]:)?tmdb:)([1-9]\d*)(?=:|$)/,
+    (match, prefix, id) => Number.isSafeInteger(+id) ? prefix + 'movie:' + id : match);
+}
+
+function normalizeLegacyTmdbData(data) {
+  const normalized = { ...data };
+  const normalizeItem = item => {
+    if (!item || typeof item !== 'object') return item;
+    const id = normalizeLegacyTmdbKey(item.id), routeId = normalizeLegacyTmdbKey(item.routeId);
+    if (id === item.id && routeId === item.routeId) return item;
+    return { ...item, id, ...(routeId === undefined ? {} : {routeId}) };
+  };
+  if (Array.isArray(data.favs)) normalized.favs = mergeFavorites(data.favs.map(normalizeItem));
+  if (Array.isArray(data.history)) normalized.history = mergeHistory(data.history.map(normalizeItem));
+  const newest = (earlier, later) => Number(later?.ts || 0) > Number(earlier?.ts || 0) ? later : earlier;
+  const mergeKeys = (field, merge, read = value => value) => {
+    const source = data[field];
+    if (!source || typeof source !== 'object' || Array.isArray(source)) return;
+    const entries = new Map();
+    for (const [key, raw] of Object.entries(source)) {
+      const id = normalizeLegacyTmdbKey(key), value = read(raw);
+      entries.set(id, entries.has(id) ? merge(entries.get(id), value) : value);
+    }
+    normalized[field] = Object.fromEntries(entries);
+  };
+  mergeKeys('gone', (old, value) => Math.max(Number(old || 0), Number(value || 0)));
+  for (const field of ['progress', 'watchPrefs']) mergeKeys(field, newest);
+  for (const field of ['seen', 'done']) {
+    mergeKeys(field, (old, value) => [...new Set([...(Array.isArray(old) ? old : []), ...(Array.isArray(value) ? value : [])])]);
+  }
+  mergeKeys('sourceHistory', newest, normalizeItem);
+  return normalized;
+}
+
+function mergeHistory(items) {
+  const merged = new Map();
+  for (const item of items) {
+    if (item?.id == null) continue;
+    const id = String(item.id), old = merged.get(id);
+    if (!old || (item.ts || 0) > (old.ts || 0)) merged.set(id, item);
+  }
+  return [...merged.values()].sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 60);
+}
+
+Object.assign(S, normalizeLegacyTmdbData(S));
+S.extra = normalizeLegacyTmdbData(S.extra || {});
 
 function mergeTvFavorites(localList, localMeta, incomingList, incomingMeta) {
   const meta = Object.create(null);
@@ -96,18 +157,26 @@ function mergeTvFavorites(localList, localMeta, incomingList, incomingMeta) {
   return { list:list.filter(id=>!meta[id] || meta[id].on), meta };
 }
 
+function validTvBackup(backup) {
+  const record = value => !!value && typeof value === 'object' && !Array.isArray(value);
+  const data = backup?.data;
+  if (!['Luma', 'Lift'].includes(backup?.app) || !record(data) || (backup.secrets != null && !record(backup.secrets))) return false;
+  return ['favs', 'history', 'lists', 'tvCustom', 'lumaNotifications'].every(key => data[key] == null || Array.isArray(data[key]))
+    && ['seen', 'done'].every(key => data[key] == null || (record(data[key]) && Object.values(data[key]).every(Array.isArray)))
+    && ['progress', 'tvStats'].every(key => data[key] == null || (record(data[key]) && Object.values(data[key]).every(record)));
+}
 function mergeBackup(b) {
-  const d = b.data || {};
+  if (!validTvBackup(b)) throw Error('FORMAT');
+  const d = normalizeLegacyTmdbData(b.data);
   S.favs = mergeFavorites([...(S.favs || []), ...(d.favs || [])]);
-  const m = new Map();
-  for (const x of [...(S.history || []), ...(d.history || [])]) { if(!x||x.id==null)continue;const id=String(x.id),o = m.get(id); if (!o || (x.ts || 0) > (o.ts || 0)) m.set(id, x); }
-  S.history = [...m.values()].sort((a, b2) => (b2.ts || 0) - (a.ts || 0)).slice(0, 60);
+  S.history = mergeHistory([...(S.history || []), ...(d.history || [])]);
   S.gone = S.gone || {};
   for (const [gk, gts] of Object.entries(d.gone || {})) if (gts > (S.gone[gk] || 0)) S.gone[gk] = gts;   // отметки об удалении: удалённое на одном устройстве не возвращается с другого
   { const cut = Date.now() - 90 * 864e5; for (const gk of Object.keys(S.gone)) if (S.gone[gk] < cut) delete S.gone[gk]; }
-  S.favs = S.favs.filter((f) => !(S.gone['f:' + f.id] > (f.at || 0)));
+  const deleted = (key, time) => Object.hasOwn(S.gone, key) && S.gone[key] >= (time || 0);
+  S.favs = S.favs.filter(f => !deleted(`f:${f.id}`, f.at));
   const seenAfter = (id, ts) => [S.progress || {}, d.progress || {}].some((pr) => Object.entries(pr).some(([k, p]) => {const base=String(k).replace(/^(?:vk|rutube)~[^~]+~/,'');return (base===String(id)||base.startsWith(String(id)+':'))&&(p.ts||0)>ts;}));   // был просмотр позже удаления: запись остаётся
-  S.history = S.history.filter((h) => !(S.gone['h:' + h.id] > (h.ts || 0) && !seenAfter(h.id, S.gone['h:' + h.id])));
+  S.history = S.history.filter(h => !deleted(`h:${h.id}`, h.ts) || seenAfter(h.id, S.gone[`h:${h.id}`]));
   S.seen = { ...(S.seen || {}) };
   for (const [k, arr] of Object.entries(d.seen || {})) S.seen[k] = [...new Set([...(S.seen[k] || []), ...arr])];
   S.progress = { ...(S.progress || {}) };
@@ -117,6 +186,7 @@ function mergeBackup(b) {
   if (S.secrets?.animeon && window.LumaAnimeOnSecret) { aoAdoptSecret(S.secrets.animeon); delete S.secrets.animeon; }
   S.secrets = { ...(S.secrets || {}), ...incomingSecrets };
   const x = (S.extra = S.extra || {});
+  if (typeof mergeTvNoticeBackup === 'function') mergeTvNoticeBackup(d);
   // Новые данные ПК сохраняем при обмене, даже если экран ТВ пока их не использует.
   if (d.done && typeof d.done === 'object') { x.done = { ...(x.done || {}) }; for (const [id, arr] of Object.entries(d.done)) if (Array.isArray(arr)) x.done[id] = [...new Set([...(x.done[id] || []), ...arr])]; }
   if(d.sourceHistory && typeof d.sourceHistory==='object'){x.sourceHistory={...(x.sourceHistory||{})};for(const [k,v] of Object.entries(d.sourceHistory))if(v&&(!x.sourceHistory[k]||Number(v.ts||0)>Number(x.sourceHistory[k].ts||0)))x.sourceHistory[k]=v;}
@@ -129,7 +199,7 @@ function mergeBackup(b) {
   if (d.playerVoicePrefs && typeof d.playerVoicePrefs === 'object' && !Array.isArray(d.playerVoicePrefs)) x.playerVoicePrefs = { ...(x.playerVoicePrefs || {}), ...d.playerVoicePrefs };
   if (Array.isArray(d.trackedPremieres)) x.trackedPremieres = d.trackedPremieres;
   if (d.lists) x.lists = mergeSavedLists([...(x.lists || []), ...d.lists]);
-  if (x.lists) x.lists = x.lists.filter(l=>!(S.gone['l:'+l.url]>Number(l.at||0)));
+  if (x.lists) x.lists = x.lists.filter(l => !deleted(`l:${l.url}`, l.at));
   { const merged = mergeTvFavorites(x.tvFav, x.tvFavMeta, d.tvFav, d.tvFavMeta); x.tvFav = merged.list; x.tvFavMeta = merged.meta; }
   if (d.tvStats) { x.tvStats = x.tvStats || {}; for (const [id, st] of Object.entries(d.tvStats)) { const o = x.tvStats[id]; if (!o || (st.last || 0) > (o.last || 0)) x.tvStats[id] = { ...st, n: Math.max(st.n || 0, o?.n || 0), t: Math.max(st.t || 0, o?.t || 0) }; } }
   if (d.tvEpgLinks && typeof d.tvEpgLinks === 'object' && !Array.isArray(d.tvEpgLinks)) { x.tvEpgLinks = x.tvEpgLinks || {}; for (const [id, link] of Object.entries(d.tvEpgLinks)) if (link && typeof link === 'object' && Number(link.ts || 0) > Number(x.tvEpgLinks[id]?.ts || 0)) x.tvEpgLinks[id] = link; }
@@ -170,6 +240,8 @@ async function catalog({ cat = 'films', page = 1, limit = 20, sort = 'popular', 
   return Array.isArray(r) ? r : (r.items || []);
 }
 const info = async id => {
+  const tm = tmdbCardIdentity(id);
+  if (tm) return tmdbTitleInfo(tm);
   if (!String(id).startsWith('ao:')) return api('/info/' + id, 600000);
   const c = await aoCall('info', String(id).slice(3));
   if (!c) throw new Error('AnimeOn недоступен');
@@ -178,24 +250,40 @@ const info = async id => {
   const canonical=/\[(?:ТВ|TV)[-\s]*1\]/i.test(c.title||'')?c.franchise?.nodes?.find(x=>String(x.id)===String(c.franchise.currentId))?.name:'';
   return {id:'ao:'+c.slug,type:c.type,name:canonical||c.title,origin_name:c.titleOrig,poster:c.poster,year:c.year,kp_rating:c.kpRating,imdb_rating:c.imdbRating,episodes:episodes.length ? {1:episodes} : {},iframe_uri:firstLink || '',parts:[],people:{},info:{description:c.description,genre:c.genres,time:c.duration ? c.duration+' мин.' : '',name_eng:c.titleOrig},_ao:c};
 };
-const search = async (q) => (await api('/search?q=' + encodeURIComponent(q), 60000)).items || [];
+async function search(q) {
+  const result = await api('/search?q=' + encodeURIComponent(q),60000);
+  const items = Array.isArray(result) ? result : result?.items;
+  if (!Array.isArray(items)) throw new Error('Luma search unavailable');
+  return items;
+}
 
 /* ================= данные пользователя ================= */
-const brief = (it) => ({ id: it.id, ...(it._ao ? {source:it._aoSource || 'animeon2',aoSlug:it._ao.slug,voice:it._aoSelectedVoice || ''} : {}), ...(it._rutube ? {source:'rutube',rutubeId:it._rutube.id,rutubeDuration:it._rutube.duration||0,voice:it._rutube.voice||''} : {}), ...(it._vk ? {source:'vk',vkId:it._vk.id} : {}), type: it.type, name: it.name, origin_name: it.origin_name, poster: it.poster, year: it.year, kp_rating: it.kp_rating ?? it.kp, imdb_rating: it.imdb_rating ?? it.imdb, quality: it.quality });
-const goneMark = (k, id) => { S.gone = S.gone || {}; S.gone[k + ':' + id] = Date.now(); };
+const brief = (it) => ({ id: it.id, ...(it._ao ? {source:it._aoSource || 'animeon2',aoSlug:it._ao.slug,voice:it._aoSelectedVoice || ''} : {}), ...(it._rutube ? {source:'rutube',rutubeId:it._rutube.id,rutubeDuration:it._rutube.duration||0,voice:it._rutube.voice||''} : {}), ...(it._vk ? {source:'vk',vkId:it._vk.id} : {}), type: it.type, name: it.name, origin_name: it.origin_name, poster: it.poster, year: it.year, kp_rating: it.kp_rating ?? it.kp, imdb_rating: it.imdb_rating ?? it.imdb, tmdb_rating: it.tmdb_rating, quality: it.quality });
+const goneMark = (k, id, timestamp = 0) => {
+  S.gone ||= {};
+  const key = `${k}:${id}`;
+  S.gone[key] = Math.max(Date.now(), Number(timestamp || 0) + 1, Number(S.gone[key] || 0));
+};
 const isFav = (id) => S.favs.some((f) => String(f.id) === String(id));
 function wasOpened(it) {
   if(!it)return false;const ids=[it.id,it.routeId].filter(x=>x!=null).map(String),slug=it.slug||it.aoSlug||ids.find(id=>id.startsWith('ao:'))?.slice(3)||'';
   return (S.history||[]).some(h=>{if(slug&&h.aoSlug)return h.aoSlug===slug;const other=[h.id,h.routeId].filter(x=>x!=null).map(String);return ids.some(id=>other.includes(id))||!!(slug&&(h.aoSlug===slug||other.includes('ao:'+slug)));});
 }
 function toggleFav(it) {
-  if (isFav(it.id)) { S.favs = S.favs.filter((f) => String(f.id) !== String(it.id)); goneMark('f', it.id); toast('Убрано из избранного'); }
-  else { S.favs.unshift({ ...brief(it), at: Date.now() }); toast('Добавлено в избранное'); }
+  if (isFav(it.id)) {
+    const id = String(it.id);
+    for (const item of S.favs) if (String(item.id) === id) goneMark('f', id, item.at);
+    S.favs = S.favs.filter(f => String(f.id) !== id);
+    toast('Убрано из избранного');
+  } else {
+    S.favs.unshift({ ...brief(it), at: Math.max(Date.now(), Number(S.gone?.[`f:${it.id}`] || 0) + 1) });
+    toast('Добавлено в избранное');
+  }
   save(); return isFav(it.id);
 }
 function addHistory(it, season, episode) {
   S.history = S.history.filter((h) => String(h.id) !== String(it.id));
-  S.history.unshift({ ...brief(it), season, episode, ts: Date.now() });
+  S.history.unshift({ ...brief(it), season, episode, ts: Math.max(Date.now(), Number(S.gone?.[`h:${it.id}`] || 0) + 1) });
   S.history = S.history.slice(0, 60);
   if (season) { const k = it.id + ':' + season; (S.seen[k] = S.seen[k] || []); if (!S.seen[k].includes(String(episode))) S.seen[k].push(String(episode)); }
   save();
@@ -228,12 +316,12 @@ function storeProgress(key, t, d) {
 }
 
 /* ================= карточки ================= */
-const rate = (it) => { const kp = Number(it.kp_rating ?? it.kp) || 0, im = Number(it.imdb_rating ?? it.imdb) || 0; return kp > 0 ? kp : im; };
+const rate = (it) => Number(it.kp_rating ?? it.kp) || Number(it.imdb_rating ?? it.imdb) || Number(it.tmdb_rating) || 0;
 function cardHTML(it, key, opt = {}) {
-  const r = rate(it);
+  const r = opt.imdbFirst ? Number(it.imdb_rating ?? it.imdb) || rate(it) : rate(it);
   const pct = opt.pct || 0;
   const sub = opt.sub || [it.year, TYPES[it.type]].filter(Boolean).join(' · ');
-  return `<div class="card f${/^(?:vk|rutube):/.test(String(it.id)) ? ' video-thumb' : ''}" tabindex="-1" data-k="${esc(key)}" data-id="${esc(it.id)}" data-poster="${esc(posterOf(it))}" data-alt="${esc(it.alt || '')}">
+  return `<div class="card f${/^(?:vk|rutube):/.test(String(it.id)) ? ' video-thumb' : ''}" tabindex="-1" data-k="${esc(key)}" data-id="${esc(it.id)}" data-media-type="${esc(it.type || '')}" data-poster="${esc(posterOf(it))}" data-alt="${esc(it.alt || '')}">
     <div class="poster">${posterOf(it) ? `<img decoding="async" src="${esc(posterOf(it))}" alt="">` : ''}<div class="ph">${esc(it.name)}</div>
     ${it.quality ? `<span class="q">${esc(it.quality)}</span>` : ''}${r ? `<span class="rt">${r.toFixed(1)}</span>` : ''}${pct ? `<i class="pb" style="width:${pct}%"></i>` : ''}</div>
     <div class="t">${esc(it.name)}</div>${opt.orig && it.origin_name && String(it.origin_name).trim().toLowerCase() !== String(it.name).trim().toLowerCase() ? `<div class="o">${esc(it.origin_name)}</div>` : ''}<div class="s">${esc(sub)}</div></div>`;
@@ -253,7 +341,7 @@ async function apiPost(p, body) {
 function enrichCards() {
   clearTimeout(enrichT);
   enrichT = setTimeout(async () => {
-    const pending = () => $$('#grid .card[data-id]:not(.skel)').filter((c) => !c.dataset.e && !String(c.dataset.id).startsWith('ao:'));
+    const pending = () => $$('#grid .card[data-id]:not(.skel)').filter((c) => !c.dataset.e && /^\d+$/.test(c.dataset.id));
     const fill = () => pending().forEach((c) => { const m = CARD_INFO.get(c.dataset.id); if (m != null) { c.dataset.e = '1'; const sl = $('.s', c); if (m && sl) sl.textContent = m; } });
     fill();
     const ids = [...new Set(pending().map((c) => c.dataset.id))].slice(0, 50);
@@ -283,12 +371,20 @@ let posterFix = {}; try { posterFix = JSON.parse(localStorage.getItem('luma.tv.p
 const posterOf = (it) => posterFix[it.id] || it.poster || '';
 const pfTried = new Set();
 const imgOk = (u) => (u ? new Promise((res) => { const im = new Image(); im.onload = () => res(true); im.onerror = () => res(false); im.src = u; setTimeout(() => res(false), 8000); }) : Promise.resolve(false));
-async function findPoster(id, name, year, bad) {
+async function findPoster(id, name, year, bad, type) {
+  const exact = tmdbCardIdentity(id);
+  if (exact) {
+    try {
+      const d = await tmdbTitleInfo(exact);
+      return d.poster && d.poster !== bad && await imgOk(d.poster) ? d.poster : '';
+    } catch { return ''; }
+  }
   try { const d = await info(String(id).startsWith('ao:') ? String(id) : +id); if (d.poster && d.poster !== bad && (await imgOk(d.poster))) return d.poster; } catch {}
   try {
     const j = await tmdb('/search/multi', { query: name, include_adult: 'false' });
-    const list = (j.results || []).filter((r) => (r.media_type === 'movie' || r.media_type === 'tv') && r.poster_path);
-    const r = list.find((x) => String((x.release_date || x.first_air_date || '').slice(0, 4)) === String(year)) || list[0];
+    const kind = TV_TYPES.includes(Number(type)) ? 'tv' : 'movie';
+    const list = (j.results || []).filter(r => r.media_type === kind && r.poster_path);
+    const r = tmdbSelectMatch(list,{names:[name],year,kind,anime:[6,7].includes(Number(type))});
     if (r) return TMI(r.poster_path, 'w342');
   } catch {}
   return '';
@@ -298,7 +394,8 @@ async function fixPoster(img) {
   if (!id || pfTried.has(id)) { img.remove(); return; }
   pfTried.add(id);
   const name = ($('.t', card) || {}).textContent || '', year = ((($('.s', card) || {}).textContent || '').match(/\d{4}/) || [])[0];
-  const url = card.dataset.alt ? TMI(card.dataset.alt, 'w342') : await findPoster(id, name, year, img.currentSrc || img.src);
+  const bad = img.currentSrc || img.src, alt = card.dataset.alt ? TMI(card.dataset.alt,'w342') : '';
+  const url = alt && alt !== bad ? alt : await findPoster(id, name, year, bad, card.dataset.mediaType);
   if (!url) { img.remove(); return; }
   posterFix[id] = url; try { localStorage.setItem('luma.tv.pfix', JSON.stringify(posterFix)); } catch {}
   $$(`.card[data-id="${id}"]`).forEach((c) => {
@@ -336,6 +433,11 @@ function back() {
 }
 async function show(r, restore) {
   const prev = route;
+  if (prev.name === 'search') {
+    clearTimeout(searchT);
+    ++searchSeq;
+    window.lumaGoogleFilms?.cancel();
+  }
   route = r;
   if (window.onRouteLeave) window.onRouteLeave(prev, r);
   const t = ++renderToken;
@@ -358,20 +460,34 @@ let lastContent = '';
 function focusFirst() { const el = $('.f', view) || $('.f', $('#top')); el?.focus({ preventScroll: true }); }
 
 let railBuilt = false;
+function routeTab(r) {
+  if (r.name === 'tvworld' || r.name === 'tvguide') return 'tv';
+  if (r.name === 'section') return r.sec;
+  return TABS.some(([tab]) => tab === r.name) ? r.name : '';
+}
 function curTab() {
-  if (route.name === 'tvworld' || route.name === 'tvguide') return 'tv';
-  if (route.name === 'section') return route.sec;
-  if (route.name === 'details' || route.name === 'import') { const f = stack[0]?.route; return f ? (f.name === 'section' ? f.sec : f.name) : 'home'; }
-  return TABS.some((t) => t[0] === route.name) ? route.name : '';
+  const current = routeTab(route);
+  if (current) return current;
+  for (let i = stack.length - 1; i >= 0; i--) {
+    const parent = routeTab(stack[i].route);
+    if (parent) return parent;
+  }
+  return route.name === 'details' || route.name === 'import' ? 'home' : '';
 }
 function paintTop() {
   const cur = curTab();
+  const ownTab = routeTab(route);
   if (!railBuilt) {
-    $('#rail').innerHTML = `<div class="rl">${LOGO}<b>Luma</b></div>` + TABS.map(([k, label, ic]) => `<button class="ri f" tabindex="-1" data-tab="${k}" data-k="rail:${k}">${ico(ic)}<span>${label}</span></button>`).join('');
+    $('#rail').innerHTML = `<div class="rl" aria-hidden="true">${LOGO}<b>Luma</b></div>` + TABS.map(([k, label, ic]) => `<button type="button" class="ri f" tabindex="-1" data-tab="${k}" data-k="rail:${k}">${ico(ic)}<span>${esc(label)}</span></button>`).join('');
     railBuilt = true;
   }
-  $$('#rail .ri').forEach((b) => b.classList.toggle('on', b.dataset.tab === cur));
-  const title = ['details','notifications'].includes(route.name) ? '' : route.name === 'search' ? 'Поиск' : route.name === 'settings' ? 'Настройки' : route.name === 'import' ? 'Перенос данных' : (TABS.find((t) => t[0] === cur)?.[1] || '');
+  $$('#rail .ri').forEach(b => {
+    const selected = b.dataset.tab === cur;
+    b.classList.toggle('on', selected);
+    if (selected) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
+  const title = route.name === 'search' ? 'Поиск' : route.name === 'settings' ? 'Настройки' : route.name === 'import' ? 'Перенос данных' : (TABS.find(([tab]) => tab === ownTab)?.[1] || '');
   $('#top').innerHTML = `<h1 class="ttl">${esc(title)}</h1><div class="sp"></div>
     <button class="ib f" tabindex="-1" data-tab="search" data-k="top:search" aria-label="Поиск">${ico('search')}</button><button class="ib f notice-bell" tabindex="-1" data-tab="notifications" data-k="top:notifications" aria-label="Уведомления">${ico('bell')}<span class="notice-count" id="noticeCount" hidden></span></button><button class="ib f" tabindex="-1" data-tab="settings" data-k="top:settings" aria-label="Настройки">${ico('gear')}</button><div class="clock" id="clock"></div>`;
   if(window.updateNoticeBadge) window.updateNoticeBadge();
@@ -401,19 +517,32 @@ async function tmMatchCached(t, kind) {
   catch { return null; } finally { tmFree(); }
 }
 // ряды TMDB запоминаются на 6 часов: главная открывается сразу, а TMDB и поиск по каталогу не дёргаются заново
-let tmRows = {}; try { tmRows = JSON.parse(localStorage.getItem('luma.tv.rows') || '{}'); } catch {}
+let tmRows = {}; try { tmRows = JSON.parse(localStorage.getItem('luma.tv.rows2') || '{}'); } catch {}
 async function tmRow(path, params, kind) {
   const ck = path + JSON.stringify(params || {}), hit = tmRows[ck];
   if (hit && Date.now() - hit.at < 6 * 3600e3) return hit.items;
   const items = await tmRowFetch(path, params, kind);
-  if (items.length) { tmRows[ck] = { at: Date.now(), items }; try { localStorage.setItem('luma.tv.rows', JSON.stringify(tmRows)); } catch {} }
+  if (items.length) { tmRows[ck] = { at: Date.now(), items }; try { localStorage.setItem('luma.tv.rows2', JSON.stringify(tmRows)); } catch {} }
   return items;
 }
 async function tmRowFetch(path, params, kind) {
   const j = await tmdb(path, params || {});
+  if (path !== '/discover/' + kind) return (j.results || []).filter(item => tvTmdbInShowcase(item,kind,path.endsWith('/upcoming'))).slice(0,20).map(item => tvTmdbRow(item,kind)).filter(row => row.it);
   const res = (j.results || []).slice(0, 20);
   const out = await Promise.all(res.map(async (t) => { const it = await tmMatchCached(t, kind); return it ? { it: { ...it, alt: t.poster_path || '' }, bd: t.backdrop_path || '', overview: t.overview || '', genres: (t.genre_ids || []).map((g) => TM_GENRES[g]).filter(Boolean), kind } : null; }));
   return out.filter(Boolean);
+}
+const tvToday = () => new Date().toISOString().slice(0,10);
+function tvReleasedPoster(item) {
+  const date = String(item.release_date || item.first_air_date || item.date || '').slice(0,10);
+  return !!posterOf(item) && (Number(item.year) || 0) <= new Date().getFullYear() && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date <= tvToday());
+}
+function tvTmdbInShowcase(item,kind,upcoming = false) {
+  const date = String(item.release_date || item.first_air_date || '');
+  return !!item.poster_path && !item.adult && /^\d{4}-\d{2}-\d{2}$/.test(date) && (upcoming ? date > tvToday() : date <= tvToday()) && (kind !== 'tv' || !(item.genre_ids || []).some(g => [10763,10764,10767].includes(g)));
+}
+function tvTmdbRow(item,kind) {
+  return {it:tmdbCard(item,kind),bd:item.backdrop_path || '',overview:item.overview || '',genres:(item.genre_ids || []).map(g => TM_GENRES[g]).filter(Boolean),kind};
 }
 
 /* ---------- баннер ---------- */
@@ -512,7 +641,7 @@ async function feedEnrich() {
     if (n) { try { localStorage.setItem('luma.tv.fbd', JSON.stringify(feedBd)); } catch {} setTimeout(feedPublish, 0); }
   } finally { feedBusy = false; }
 }
-window.lumaOpen = (id, play) => { try { if (!playerOpen()) go('details', { id: +id, autoplay: !!play }); } catch {} };   // luma://open?id=…&play=1
+window.lumaOpen = (id, play) => { try { if (!playerOpen()) go('details', { id: mediaRouteId(id), autoplay: !!play }); } catch {} };   // luma://open?id=…&play=1
 
 function heroBuild(items, opt = {}) {
   const box = $('#hero'); if (!box || !items.length) { box?.remove(); return; }
@@ -548,7 +677,7 @@ async function renderHome(_, t) {
   if (key) html += section('tm2', 'Сейчас в кино');
   html += section('rTop', 'Лучшее по Кинопоиску');
   if (key) html += section('tm3', 'Лучшие фильмы всех времён');
-  html += section('rCar', 'Мультфильмы') + section('rAni', 'Аниме') + section('rShow', 'ТВ-шоу');
+  html += section('rCar', 'Мультфильмы') + section('rAni', 'Аниме');
   if (key) html += section('tm4', 'Скоро выйдут');
   view.innerHTML = `<div class="page">${html}</div>`;
   window.renderPlatformStrip?.();
@@ -559,20 +688,20 @@ async function renderHome(_, t) {
   if(window.updateHomeUpcoming)window.updateHomeUpcoming();
   // «Новинки» в каталоге помечены как «недавно добавленные», среди них попадаются старые фильмы (Гарри Поттер 2001): оставляем свежие по году выхода
   const fresh = (d, back) => { const y = new Date().getFullYear(); let r = d.filter((x) => +x.year >= y - back); if (r.length < 6) r = d.filter((x) => +x.year >= y - back - 3); return (r.length >= 6 ? r : d).slice(0, 20); };
-  const load = (id, o, back) => catalog({ limit: back ? 60 : 20, ...o }).then((d) => { if (back) d = fresh(d, back); if (alive(t)) fillRail(id, d); feedSet(id, d); return d; }).catch(() => { if (alive(t)) document.getElementById(id)?.remove(); return []; });
+  const load = (id, o, back) => catalog({ limit: back ? 60 : 24, ...o }).then((d) => { d = d.filter(tvReleasedPoster); if (back) d = fresh(d, back); if (alive(t)) fillRail(id, d); feedSet(id, d); return d; }).catch(() => { if (alive(t)) document.getElementById(id)?.remove(); return []; });
+  delete feedSecs.rShow;
   const lift = [
     load('rNew', { cat: 'films', last: true }, 1), load('rSer', { cat: 'series', last: true }, 2), load('rTop', { cat: 'films', sort: 'kp' }),
     load('rCar', { cat: 'cartoons,cartoon_series' }),
-    new Promise(resolve => { const run=(attempt=0)=>{ if(window.lumaAnimeHome) return resolve(window.lumaAnimeHome()); if(attempt<100) return setTimeout(()=>run(attempt+1),50); resolve([]); }; run(); }).then(items => { if(alive(t)) fillRail('rAni',items); feedSet('rAni',items); return items; }).catch(() => { if(alive(t)) document.getElementById('rAni')?.remove(); return []; }),
-    load('rShow', { cat: 'tvshows' })
+    new Promise(resolve => { const run=(attempt=0)=>{ if(window.lumaAnimeHome) return resolve(window.lumaAnimeHome()); if(attempt<100) return setTimeout(()=>run(attempt+1),50); resolve([]); }; run(); }).then(items => { items = items.filter(tvReleasedPoster); if(alive(t)) fillRail('rAni',items); feedSet('rAni',items); return items; }).catch(() => { if(alive(t)) document.getElementById('rAni')?.remove(); return []; })
   ];
   // баннер: тренды TMDB; без ключа или при сбое — новинки каталога
   const heroP = (async () => {
     if (key) {
       try {
         const j = await tmdb('/trending/movie/week', {});
-        const picks = (j.results || []).filter((x) => x.backdrop_path).slice(0, 9);
-        const got = (await Promise.all(picks.map(async (x) => { const it = await tmMatchCached(x, 'movie'); return it ? { it: { ...it, alt: x.poster_path || '' }, bd: x.backdrop_path, overview: x.overview || '', genres: (x.genre_ids || []).map((g) => TM_GENRES[g]).filter(Boolean) } : null; }))).filter(Boolean).slice(0, 6);
+        const picks = (j.results || []).filter(x => x.backdrop_path && tvTmdbInShowcase(x,'movie')).slice(0,6);
+        const got = picks.map(x => tvTmdbRow(x,'movie')).filter(x => x.it);
         if (got.length >= 3) return got;
       } catch {}
     }
@@ -590,11 +719,14 @@ async function renderHome(_, t) {
   heroP.then((items) => { if (alive(t)) { heroBuild(items); if (!$('.f:focus', view) && !document.activeElement?.closest?.('#rail')) focusFirst(); } });
   if (key) {
     const rows = [['tm0', '/trending/movie/week', {}, 'movie'], ['tm1', '/trending/tv/week', {}, 'tv'], ['tm2', '/movie/now_playing', { region: 'RU' }, 'movie'], ['tm3', '/movie/top_rated', {}, 'movie'], ['tm4', '/movie/upcoming', { region: 'RU' }, 'movie']];
-    (async () => { for (const [id, p, q, k] of rows) { try { const r = await tmRow(p, q, k); if (alive(t)) fillRail(id, r.map((x) => x.it)); feedSet(id, r.map((x) => ({ ...x.it, backdrop: x.bd ? TMI(x.bd, 'w1280') : '', overview: x.overview, genres: x.genres }))); } catch { if (alive(t)) document.getElementById(id)?.remove(); } } })();
+    Promise.allSettled(rows.map(async ([id,p,q,k]) => { try { const r = await tmRow(p,q,k); if (alive(t)) fillRail(id,r.map(x => x.it)); feedSet(id,r.map(x => ({...x.it,backdrop:x.bd ? TMI(x.bd,'w1280') : '',overview:x.overview,genres:x.genres}))); } catch { if (alive(t)) document.getElementById(id)?.remove(); } }));
   }
   await Promise.race([heroP, wait(5000)]);
 }
 
+function tvUtilityHeader(title, actions = '') {
+  return `<header class="tv-utility-header"><h1>${esc(title)}</h1>${actions}</header>`;
+}
 const mineRandom = { scope: 'favorites', kind: 'all', unseen: false };
 const mineRandomKinds = [['all','Все категории'],['films','Фильмы'],['series','Сериалы'],['cartoons','Мультфильмы'],['anime','Аниме']];
 function mineRandomAllowed(it, kind, unseen) {
@@ -630,7 +762,7 @@ async function mineRandomPick(button) {
   if (!choices.length) { toast('Подходящих тайтлов не нашлось. Измените фильтры.'); return; }
   const chosen=choices[Math.floor(Math.random()*choices.length)];
   const id=chosen.aoSlug?'ao:'+chosen.aoSlug:chosen.routeId||chosen.id;
-  if(/^ao:/.test(String(id)))go('details',{id:String(id)});
+  if(/^ao:/.test(String(id)) || tmdbCardIdentity(id))go('details',{id:String(id)});
   else if(Number.isSafeInteger(Number(id))&&Number(id)>0)go('details',{id:Number(id)});
   else toast('Не удалось открыть этот тайтл');
 }
@@ -640,119 +772,305 @@ async function renderMine(_, t) {
   if (S.favs.length) html += section('rFav', 'Избранное');
   if (!html) html = '<div class="empty"><b>Здесь пока пусто</b>Добавляйте фильмы в избранное, а историю мы соберём сами.</div>';
   const kindName=mineRandomKinds.find(x=>x[0]===mineRandom.kind)?.[1]||'Все категории';
-  view.innerHTML = `<div class="page tv-catalog-page">${tvCatalogHeader('Моя библиотека','История просмотра, избранное и случайный выбор.','ВАША БИБЛИОТЕКА')}<div class="chips filters tv-catalog-toolbar"><button class="chip fl f" tabindex="-1" data-mine-random="scope" data-k="mine:scope"><small>Источник</small>${mineRandom.scope==='favorites'?'Из избранного':'Из каталога'}<i>▾</i></button><button class="chip fl f" tabindex="-1" data-mine-random="kind" data-k="mine:kind"><small>Категория</small>${esc(kindName)}<i>▾</i></button><button class="chip fl f ${mineRandom.unseen?'on':''}" tabindex="-1" data-mine-random="unseen" data-k="mine:unseen" aria-pressed="${mineRandom.unseen}">${mineRandom.unseen?'✓ ':''}Только не открывавшиеся</button><button class="chip fl f" tabindex="-1" data-mine-random="pick" data-k="mine:pick">Случайный выбор <i>✦</i></button></div>${html}</div>`;
+  view.innerHTML = `<div class="page tv-catalog-page tv-library-page">${tvUtilityHeader('Моя библиотека')}<div class="chips filters tv-catalog-toolbar"><button class="chip fl f" tabindex="-1" data-mine-random="scope" data-k="mine:scope"><small>Источник</small>${mineRandom.scope==='favorites'?'Из избранного':'Из каталога'}<i>▾</i></button><button class="chip fl f" tabindex="-1" data-mine-random="kind" data-k="mine:kind"><small>Категория</small>${esc(kindName)}<i>▾</i></button><button class="chip fl f ${mineRandom.unseen?'on':''}" tabindex="-1" data-mine-random="unseen" data-k="mine:unseen" aria-pressed="${mineRandom.unseen}">Только не открывавшиеся</button><button class="chip fl f" tabindex="-1" data-mine-random="pick" data-k="mine:pick">Случайный выбор</button></div>${html}</div>`;
   if (S.history.length) fillRail('rHist', S.history, { each: (h) => ({ pct: historyProgressPct(h), sub: h.season ? (h.aoSlug||String(h.id).startsWith('ao:')?`${h.episode} серия`:`${h.season} сезон · ${h.episode} серия`) : '' }) });
   if (S.favs.length) fillRail('rFav', S.favs);
 }
 
 let secState = { sec: '', sort: 'popular', genre: '', page: 1, loading: false, done: false, gen: 0 };
+const catalogHistory = new WeakMap();
 const GENRES = ['Боевик','Комедия','Драма','Триллер','Фантастика','Ужасы','Детектив','Фэнтези','Мелодрама','Приключения','Криминал','Семейный','Биография','Военный','История','Документальный','Музыка','Мюзикл','Спорт','Вестерн','Детский','Мультфильм'];
 const tvGenreSummary=s=>{const parts=String(s||'').split(',').filter(Boolean);return parts.slice(0,2).join(' + ')+(parts.length>2?' +'+(parts.length-2):'');};
 const capw = (x) => (x ? x[0].toUpperCase() + x.slice(1) : x);
 const SEC_TYPES = ['films', 'series', 'cartoons', 'anime', 'tvshows'];
 async function tvCurated(kind,feed){
- const data=await tmdb(feed==='week'?'/trending/'+kind+'/week':'/'+kind+'/top_rated',{}),rows=(data.results||[]).slice(0,20),out=new Array(rows.length);let cursor=0;
- await Promise.all(Array.from({length:Math.min(4,rows.length)},async()=>{while(cursor<rows.length){const i=cursor++,t=rows[i];try{const names=[t.title,t.name,t.original_title,t.original_name].map(nrm).filter(Boolean),year=Number(String(t.release_date||t.first_air_date||'').slice(0,4));if(!year||!names.length){out[i]={};continue;}const found=new Map();for(const q of [...new Set([t.title||t.name,t.original_title||t.original_name].filter(Boolean))])for(const x of await search(q)){if(Number(x.type)!==(kind==='movie'?1:3)||!Number(x.year)||Math.abs(Number(x.year)-year)>1)continue;if([x.name,x.origin_name].map(nrm).some(n=>n&&names.includes(n)))found.set(String(x.id),x);}const candidates=[...found.values()].sort((a,b)=>Math.abs(Number(a.year)-year)-Math.abs(Number(b.year)-year));out[i]=candidates.length>1&&Math.abs(Number(candidates[0].year)-year)===Math.abs(Number(candidates[1].year)-year)?{}:{item:candidates[0]};}catch{out[i]={error:true};}}}));return {items:out.filter(x=>x?.item).map(x=>x.item),partial:out.some(x=>!x||x.error)};
+  const data = await tmdb(feed === 'week' ? '/trending/' + kind + '/week' : '/' + kind + '/top_rated');
+  return (data.results || []).filter(x => tvTmdbInShowcase(x,kind)).map(x => tmdbCard(x,kind)).filter(x => x?.type === (kind === 'tv' ? 3 : 1));
 }
 function tvMountHighlights(host,sec,t){
- const kind=sec==='films'?'movie':'tv';host.innerHTML='<p class="sub section-highlight-source">Подборки TMDB · оценки на карточках из Luma</p>'+[['week','На этой неделе · TMDB'],['top','Высокий рейтинг · TMDB']].map(([id,title])=>`<section class="sec" data-highlight="${id}"><h2>${title}</h2><div class="track"><div class="spin"></div></div></section>`).join('');
- for(const feed of ['week','top']){const node=host.querySelector('[data-highlight="'+feed+'"]'),track=node.querySelector('.track');const load=async()=>{const retry=track.querySelector('[data-highlight-retry]');if(retry){retry.textContent='Загружаем…';retry.setAttribute('aria-disabled','true');}else track.innerHTML='<div class="spin"></div>';try{const result=await tvCurated(kind,feed);if(!alive(t)||!node.isConnected)return;const restore=retry&&document.activeElement===retry;track.innerHTML=result.items.length?result.items.map(x=>cardHTML(x,'highlight:'+feed+':'+x.id,{orig:true})).join(''):result.partial?'<div class="empty"><b>Не удалось проверить совпадения</b><button class="btn f" tabindex="-1" data-highlight-retry="1" data-k="highlight:retry:'+feed+'">Повторить</button></div>':'<p class="sub">Совпадений в каталоге Luma пока нет.</p>';hookImages(track);if(restore)(track.querySelector('.f')||view.querySelector('[data-flt="sort"]'))?.focus({preventScroll:true});node.querySelector('.highlight-note')?.remove();if(result.partial&&result.items.length){const p=document.createElement('p');p.className='sub highlight-note';p.textContent='Некоторые совпадения не удалось проверить.';node.append(p);}}catch{if(alive(t)&&node.isConnected){const restore=retry&&document.activeElement===retry;track.innerHTML='<div class="empty"><b>Подборка временно недоступна</b><button class="btn f" tabindex="-1" data-highlight-retry="1" data-k="highlight:retry:'+feed+'">Повторить</button></div>';if(restore)track.querySelector('.f')?.focus({preventScroll:true});}}};node.addEventListener('click',e=>{const b=e.target.closest('[data-highlight-retry]');if(b&&b.getAttribute('aria-disabled')!=='true')load();});load();}
+  const kind = sec === 'films' ? 'movie' : 'tv';
+  host.innerHTML = section('tvWeek','На этой неделе') + section('tvTop','Высокий рейтинг');
+  for (const [id,feed] of [['tvWeek','week'],['tvTop','top']]) {
+    const load = async () => {
+      const retry = $('#' + id + ' button');
+      if (retry) { retry.disabled = true; retry.textContent = 'Загружаем…'; }
+      try {
+        const items = await tvCurated(kind,feed);
+        if (!alive(t)) return;
+        fillRail(id,items,{each:() => ({orig:true})});
+        if (retry && document.activeElement === document.body) ($('#' + id + ' .f') || $('[data-flt="sort"]'))?.focus({preventScroll:true});
+      } catch {
+        if (!alive(t)) return;
+        const track = $('#' + id + ' .track');
+        track.innerHTML = `<button class="btn f" tabindex="-1" data-k="highlight:retry:${feed}">Повторить загрузку подборки</button>`;
+        const button = $('button',track);
+        button.onclick = load;
+        if (retry && document.activeElement === document.body) button.focus({preventScroll:true});
+      }
+    };
+    load();
+  }
 }
-function tvCatalogHeader(title, description, source='КАТАЛОГ LUMA') {
-  return `<header class="tv-catalog-intro"><div><span class="tv-catalog-kicker">${esc(source)}</span><h1>${esc(title)}</h1><p>${esc(description)}</p></div></header>`;
+const tvTmdbBrowseSorts = [['popular','Популярные'],['rating','По рейтингу'],['new','Новинки']];
+const tvBrowseTmdb = (sec,source) => sec === 'cartoons' || (sec === 'anime' && source === 'tmdb');
+function tvAnimeCatalogProviders(source) {
+  return `<div class="tv-catalog-source-switch" role="group" aria-label="Каталог аниме">${[['animeon','AnimeOn'],['tmdb','TMDB']].map(([id,title]) => `<button class="chip f${id === source ? ' on' : ''}" tabindex="-1" data-anime-source="${id}" data-k="anime:source:${id}" aria-pressed="${id === source}">${title}</button>`).join('')}</div>`;
+}
+function tvTmdbGenres(sec) {
+  const labels = Object.entries(TM_GENRES).filter(([id]) => Number(id) !== 16).map(([,g]) => capw(g));
+  if (sec === 'anime') return [...new Set(labels)];
+  return labels.filter(g => !['Мыльная опера','Телефильм','Война и политика'].includes(g));
+}
+async function tvTmdbCatalogPage({sec,sort,genre,page}) {
+  const selected = genre.split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+  const withGenres = [16,...Object.entries(TM_GENRES).filter(([,g]) => selected.includes(g)).map(([id]) => id)].join(',');
+  const today = tvToday(), order = sort === 'rating' ? 'vote_average.desc' : 'popularity.desc';
+  const replies = await Promise.all(['movie','tv'].map(async kind => {
+    const date = kind === 'movie' ? 'primary_release_date' : 'first_air_date';
+    const params = {page, with_genres:withGenres, include_adult:'false', [date + '.lte']:today, sort_by:sort === 'new' ? date + '.desc' : order};
+    if (sort === 'rating') params['vote_count.gte'] = '50';
+    if (sec === 'anime') params.with_original_language = 'ja';
+    const result = await tmdb('/discover/' + kind,params);
+    if (!Array.isArray(result.results)) throw new Error('TMDB catalog unavailable');
+    const items = result.results.filter(x => tvTmdbInShowcase(x,kind) && (sec === 'anime') === (x.original_language === 'ja')).map(x => ({card:tmdbCard(x,kind), popularity:Number(x.popularity) || 0})).filter(x => x.card);
+    return {items,more:page < Number(result.total_pages || 1)};
+  }));
+  const compare = (a,b) => sort === 'new' ? b.card.date.localeCompare(a.card.date) : sort === 'rating' ? b.card.tmdb_rating-a.card.tmdb_rating : b.popularity-a.popularity;
+  return {items:replies.flatMap(x => x.items).sort(compare).map(x => x.card),more:replies.some(x => x.more)};
 }
 async function renderSection(r, t) {
   const sec = r.sec || r.name;
   if(sec==='tvshows'&&r.source==='rutube')return renderRutubeShows(r,t);
   if(sec==='tvshows'&&r.source==='vk')return renderVkShows(r,t);
-  if (sec === 'anime' && !r.genre) return renderAnimeHome(t);
-  const sort = r.sort || (secState.sec === sec ? secState.sort : 'popular');
+  if (sec === 'anime' && r.source !== 'tmdb') return r.genre ? window.RENDER.animeList(r,t) : renderAnimeHome(t);
+  const tm = tvBrowseTmdb(sec,r.source), sorts = tm ? tvTmdbBrowseSorts : SORTS;
+  const sort = sorts.some(([id]) => id === r.sort) ? r.sort : 'popular';
   const genre = capw(r.genre || '');
-  secState = { sec, sort, genre, page: 1, loading: false, done: false, gen: secState.gen + 1 };
-  const sortName = (SORTS.find((x) => x[0] === sort) || SORTS[0])[1];
-  const descriptions={films:'Фильмы на любой вечер — от новинок до любимой классики.',series:'Сериалы, новые сезоны и истории, к которым хочется вернуться.',cartoons:'Мультфильмы и мультсериалы для любого настроения.',tvshows:'Программы, реалити и развлечения на любой вечер.',anime:'Аниме на любой вкус.'};
-  view.innerHTML = `<div class="page tv-catalog-page">${tvCatalogHeader(SECTIONS[sec].title,descriptions[sec]||'Подборки и каталог для просмотра.')}<div class="chips filters tv-catalog-toolbar">
+  const pages = catalogHistory.get(r) || {page:1,done:false,items:new Map()};
+  catalogHistory.set(r,pages);
+  secState = {sec,sort,genre,pages,tm,source:r.source,loading:false,gen:secState.gen + 1};
+  const sortName = sorts.find(([id]) => id === sort)[1];
+  view.innerHTML = `<div class="page tv-catalog-page tv-flat-catalog">${tvUtilityHeader(SECTIONS[sec].title)}<div class="chips filters tv-catalog-toolbar">
+      ${sec === 'anime' ? tvAnimeCatalogProviders('tmdb') : ''}
       <button class="chip fl f" tabindex="-1" data-flt="sort" data-k="flt:sort"><small>Сортировка</small>${esc(sortName)}<i>▾</i></button>
       <button class="chip fl f ${genre ? 'on' : ''}" tabindex="-1" data-flt="gen" data-k="flt:gen"><small>Жанры</small>${esc(genre ? tvGenreSummary(genre) : 'Все жанры')}<i>▾</i></button>
       ${genre ? `<button class="chip fl f" tabindex="-1" data-flt="type" data-k="flt:type"><small>Раздел</small>${esc(SECTIONS[sec].title)}<i>▾</i></button>` : ''}
-      ${sec !== 'anime' ? '<button class="chip fl f" tabindex="-1" data-section-random="1" data-k="flt:random">Случайное <i>✦</i></button>' : ''}${sec==='tvshows'?'<button class="chip f" tabindex="-1" data-shows-rutube="1" data-k="shows:rutube">Шоу Rutube ›</button><button class="chip f" tabindex="-1" data-shows-vk="1" data-k="shows:vk">Шоу VK Видео ›</button>':''}</div>
-    ${['films','series'].includes(sec)?`${!genre?'<div id="sectionHighlights"></div>':''}<h2 class="section-catalog-title">Каталог</h2>`:''}<div class="grid" id="grid">${skel(14)}</div></div>`;
+      ${sec !== 'anime' ? '<button class="chip fl f" tabindex="-1" data-section-random="1" data-k="flt:random">Случайное <i>✦</i></button>' : ''}${sec==='tvshows'?'<button class="chip f" tabindex="-1" data-shows-rutube="1" data-k="shows:rutube">Rutube ›</button><button class="chip f" tabindex="-1" data-shows-vk="1" data-k="shows:vk">VK Видео ›</button>':''}</div>
+    ${['films','series'].includes(sec)?`${!genre&&sort==='popular'?'<div id="sectionHighlights"></div>':''}<h2 class="section-catalog-title">Каталог</h2>`:''}<div class="grid" id="grid">${pages.items.size ? tvCatalogCards([...pages.items.values()],sort) : skel(14)}</div></div>`;
   if($('#sectionHighlights'))tvMountHighlights($('#sectionHighlights'),sec,t);
-  await loadMore(t, true);
+  if (pages.items.size) { hookImages($('#grid')); enrichCards(); }
+  else { pages.done = false; await loadMore(t, true); }
   if (alive(t)) { const c = $('#sectionHighlights') ? $('[data-flt="sort"]') : $('#grid .card'); (c || $('#grid [data-catalog-retry]') || $('.chip.on'))?.focus({ preventScroll: true }); }
 }
+const tvCatalogCards = (items,sort) => items.map(it => cardHTML(it,'g:' + it.id,{orig:true,imdbFirst:sort === 'imdb'})).join('');
 async function loadMore(t, first) {
-  if (secState.loading || secState.done) return;
-  secState.loading = true;
+  const state = secState, {pages} = state;
+  if (!pages || state.loading || pages.done) return;
+  state.loading = true;
   if (!first) $('#grid [data-catalog-retry]')?.parentElement.remove();
-  const gen = secState.gen;
+  const gen = state.gen;
   const strict = secState.sort === 'imdb' || secState.sort === 'kp';
   let added = 0, guard = 0;
   try {
-    while (!secState.done && added < 14 && guard++ < 8) {
-      const { sec, sort, genre, page } = secState;
+    while (!pages.done && added < 14 && guard++ < 3) {
+      const {sec,sort,genre,tm} = state, {page} = pages;
+      if (tm) {
+        const result = await tvTmdbCatalogPage({sec,sort,genre,page});
+        if (!alive(t) || gen !== secState.gen) return;
+        pages.page++;
+        pages.done = !result.more;
+        added += appendCatalogItems(result.items,state);
+        continue;
+      }
       const q = new URLSearchParams({ category: SECTIONS[sec].cat, page, limit: 30 });
       if (sort === 'new') q.set('last', 'true'); else q.set('sort', sort);
       const wanted=genre.split(',').filter(Boolean),localOnly=['биография','история','спорт'].includes(String(wanted[0]||'').toLocaleLowerCase('ru-RU'));if (wanted.length&&!localOnly) q.set('genre', wanted[0]);
       if (sort === 'imdb') q.set('kpMin', 6);
       const rr = await api('/list/categories?' + q);
-      let d = Array.isArray(rr) ? rr : (rr.items || []);
+      let d = Array.isArray(rr) ? rr : rr?.items;
       if (!alive(t) || gen !== secState.gen) return;
-      if (!d.length) { secState.done = true; break; }
+      if (!Array.isArray(d)) throw new Error('Luma catalog unavailable');
+      if (!d.length) { pages.done = true; break; }
       if(wanted.length>1||localOnly){const batch=await apiPost('/info/batch',{ids:d.map(x=>String(x.id))});if(!alive(t)||gen!==secState.gen)return;const byId=new Map((batch.items||[]).map(x=>[String(x.id),x]));if(d.some(x=>!Array.isArray(byId.get(String(x.id))?.info?.genre)))throw Error('genres unavailable');const norm=x=>String(x).trim().toLocaleLowerCase('ru-RU'),required=wanted.map(norm);d=d.filter(x=>{const g=byId.get(String(x.id)).info.genre.map(norm);return required.every(v=>g.includes(v));});}
-      secState.page++;
+      pages.page++;
       // сортировки по рейтингу: отсекаем фильмы без отзывов (у них «идеальные» 9.9 из одного голоса)
-      if (strict) d = d.filter((it) => (it.views || 0) >= (sort === 'imdb' ? 30 : 5) && rate(it) > 0);
-      if (!d.length) continue;
-      if (!added && (first || !$('#grid .card:not(.skel)'))) $('#grid').innerHTML = '';
-      $('#grid').insertAdjacentHTML('beforeend', d.map((it) => cardHTML(it, 'g:' + it.id, { orig: true })).join(''));
-      hookImages($('#grid')); added += d.length;
+      if (strict) d = d.filter(it => (it.views || 0) >= (sort === 'imdb' ? 30 : 5) && Number(sort === 'imdb' ? it.imdb_rating ?? it.imdb : it.kp_rating ?? it.kp) > 0);
+      added += appendCatalogItems(d.filter(tvReleasedPoster),state);
     }
-    if (!added && !$('#grid .card:not(.skel)') && alive(t) && gen === secState.gen) $('#grid').innerHTML = secState.done?'<div class="empty" style="grid-column:1/-1"><b>Тут пусто</b>Попробуйте другой жанр</div>':'<div class="empty" style="grid-column:1/-1"><b>На проверенных страницах совпадений нет</b><button class="btn f" tabindex="-1" data-catalog-retry="next" data-k="catalog:retry">Искать дальше</button></div>';
+    if (!added && !pages.items.size && alive(t) && gen === secState.gen && pages.done) $('#grid').innerHTML = '<div class="empty" style="grid-column:1/-1"><b>Ничего не найдено</b>Попробуйте другой жанр</div>';
+    if (!added && !pages.done) tvCatalogRetry(pages.items.size,'Искать дальше');
     enrichCards();
   } catch {
     if (alive(t) && gen === secState.gen) {
-      if (first) $('#grid').innerHTML = '<div class="empty" style="grid-column:1/-1"><b>Не удалось загрузить каталог</b><span>Проверьте соединение и попробуйте снова</span><button class="btn f" tabindex="-1" data-catalog-retry="1" data-k="catalog:retry">Повторить</button></div>';
-      else if (!$('#grid [data-catalog-retry]')) $('#grid').insertAdjacentHTML('beforeend', '<div class="empty" style="grid-column:1/-1"><b>Не удалось загрузить продолжение списка</b><button class="btn f" tabindex="-1" data-catalog-retry="next" data-k="catalog:retry">Повторить</button></div>');
+      tvCatalogRetry(pages.items.size,'Повторить','Не удалось загрузить каталог');
     }
   }
-  secState.loading = false;
+  state.loading = false;
+}
+function appendCatalogItems(items,{pages,sort}) {
+  const grid = $('#grid'), fresh = [];
+  if (!pages.items.size) grid.innerHTML = '';
+  for (const item of items) if (item.id && !pages.items.has(String(item.id))) { pages.items.set(String(item.id),item); fresh.push(item); }
+  grid.insertAdjacentHTML('beforeend',tvCatalogCards(fresh,sort));
+  hookImages(grid);
+  return fresh.length;
+}
+function tvCatalogRetry(keep,label,message = '') {
+  const grid = $('#grid');
+  if (!keep) grid.innerHTML = '';
+  if (!$('#grid [data-catalog-retry]')) grid.insertAdjacentHTML('beforeend',`<div class="empty" style="grid-column:1/-1">${message ? `<b>${message}</b>` : ''}<button class="btn f" tabindex="-1" data-catalog-retry="next" data-k="catalog:retry">${label}</button></div>`);
 }
 
-let searchSeq = 0, searchT = 0;
-async function renderSearch(r, t) {
-  view.innerHTML = `<div class="page tv-search-page">${tvCatalogHeader('Поиск','Фильмы, сериалы, аниме и люди в одном месте.','ПОИСК В LUMA')}<div class="search tv-search-field"><input id="q" class="f" tabindex="-1" data-k="q" aria-label="Поиск фильмов, сериалов, аниме и людей" placeholder="Название или имя" autocomplete="off"></div><div id="sres"><div class="empty"><b>Что будем смотреть?</b>Нажмите OK на строке поиска, чтобы открыть клавиатуру.<br>Голосовой ввод — кнопка микрофона на пульте.</div></div></div>`;
-  const q = $('#q');
-  const run = async () => {
-    const text = q.value.trim(); const my = ++searchSeq;
-    if (text.length < 2) return false;
-    $('#sres').innerHTML = '<div class="empty"><div class="spin"></div></div>';
-    try {
-      const [baseResult, animeResult] = await Promise.allSettled([search(text), aoCall('search',text)]);
-      const base=baseResult.status==='fulfilled'?baseResult.value:[],anime=animeResult.status==='fulfilled'?animeResult.value:[];
-      const items = anime.length ? [...base.filter(x=>![6,7].includes(x.type)), ...anime.map(aoCompactToTv)] : base;
-      if (!alive(t) || my !== searchSeq) return false;
-      let people = []; try { people = await peopleSearch(text); } catch {}
-      if (!alive(t) || my !== searchSeq) return false;
-      if(baseResult.status==='rejected'&&!anime.length&&!people.length)throw Error('search unavailable');
-      const prow = people.length ? `<h3 class="ph3" style="padding:0 48px">Люди</h3><div class="track people">${people.map((x) => `<div class="person f" tabindex="-1" data-tmdbp="${x.id}" data-k="pe${x.id}"><div class="pha">${x.photo ? `<img loading="lazy" src="${esc(x.photo)}" alt="">` : `<span>${esc((x.name || '?')[0])}</span>`}</div><b>${esc(x.name)}</b>${x.dept ? `<small>${esc(x.dept)}</small>` : ''}</div>`).join('')}</div>` : '';
-      $('#sres').innerHTML = prow + (items.length ? `<div class="grid">${items.map((it) => cardHTML(it, 's:' + it.id)).join('')}</div>` : (prow ? '' : '<div class="empty"><b>Ничего не нашли</b>Попробуйте другое название</div>'));
-      hookImages($('#sres'));
-      return items.length > 0 || !!$('#sres .person');
-    } catch { if (alive(t) && my === searchSeq && $('#sres')) $('#sres').innerHTML = '<div class="empty"><b>Поиск не отвечает</b>Проверьте интернет</div>'; return false; }
+let searchSeq = 0, searchT = 0, googleSearchCache = null;
+async function renderSearch(r, token) {
+  view.innerHTML = '<div class="page tv-search-page"><div class="tv-search-bar">' +
+    '<input id="q" class="f" tabindex="-1" data-k="q" aria-label="Поиск фильмов, сериалов, аниме и людей" placeholder="Название, имя или вопрос о фильмах" autocomplete="off" maxlength="500">' +
+    '<button type="button" id="searchGoogle" class="btn f tv-search-ai" tabindex="-1" data-k="search:google" aria-label="Рекомендации Google" title="Рекомендации Google">' +
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true"><path d="M9 2.5 10.8 8l5.7 1.8-5.7 1.8L9 17l-1.8-5.4L1.5 9.8 7.2 8 9 2.5Zm9.5 9.5 1 3.3 3 1-3 1-1 3.2-1-3.2-3-1 3-1 1-3.3Z"/></svg></button></div>' +
+    '<div id="searchFeedback" class="tv-search-feedback" role="status" hidden></div><div id="sres"><div class="empty"><b>Что будем смотреть?</b><span>Нажмите OK для ввода. Можно использовать микрофон пульта.</span></div></div></div>';
+  const q = $('#q'), results = $('#sres'), ai = $('#searchGoogle'), feedback = $('#searchFeedback');
+  const google = window.lumaGoogleFilms;
+  let requesting = false;
+  const active = (request, text) => alive(token) && request === searchSeq && q.value.trim() === text;
+  const message = text => { feedback.hidden = !text; feedback.textContent = text; };
+  const openFirst = () => {
+    const first = results.querySelector('.f');
+    if (!first) return;
+    first.focus({ preventScroll:true });
+    ensureVisible(first,true);
   };
-  q.oninput = () => { clearTimeout(searchT); ++searchSeq; if (q.value.trim().length >= 2) searchT = setTimeout(run, 450); else $('#sres').innerHTML = '<div class="empty"><b>Что будем смотреть?</b>Введите название фильма или сериала.</div>'; };
-  // Enter на экранной клавиатуре: ищем сразу, убираем клавиатуру и переходим к результатам
-  q.setAttribute('enterkeyhint', 'search');
-  q.onkeydown = async (e) => {
-    if (e.key !== 'Enter') return;
-    e.preventDefault(); clearTimeout(searchT);
-    const found = await run();
+  function resetGoogle() {
+    r.google = false;
+    requesting = false;
+    google?.cancel();
+    ai.removeAttribute('aria-busy');
+    message('');
+  }
+
+  async function run() {
+    resetGoogle();
+    const query = q.value.trim(), request = ++searchSeq;
+    if (query.length < 2) return;
+    results.innerHTML = '<div class="empty"><div class="spin"></div></div>';
+    const mediaSearch = async () => {
+      const result = await tmdb('/search/multi', { query, include_adult:'false' });
+      return (result.results || []).filter(item => ['movie','tv'].includes(item.media_type) && !item.adult)
+        .map(item => tmdbCard(item, item.media_type)).filter(Boolean);
+    };
+    const [media, anime, people] = await Promise.allSettled([mediaSearch(), aoCall('search', query), peopleSearch(query)]);
+    if (!active(request, query)) return;
+    const animeItems = (Array.isArray(anime.value) ? anime.value : []).filter(x => x.slug).map(aoCompactToTv);
+    const key = value => String(value || '').toLowerCase().replace(/ё/g,'е').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+    const needle = key(query);
+    const same = item => [item.name,item.origin_name].some(name => key(name) === needle);
+    const mediaItems = (media.value || []).filter(item => !(item.type === 7 &&
+      animeItems.some(anime => anime.year === item.year && key(anime.name).startsWith(key(item.name)))));
+    const animeFirst = animeItems.some(same) || (!mediaItems.some(same) &&
+      animeItems.some(item => [item.name,item.origin_name].some(name => key(name).startsWith(needle))));
+    const section = (title, markup, type) => markup ? '<section class="tv-search-results"><h2>' + title +
+      '</h2><div class="' + type + '">' + markup + '</div></section>' : '';
+    const cards = items => items.map(it => cardHTML(it, 's:' + it.id)).join('');
+    const films = section('Фильмы и сериалы', cards(mediaItems), 'grid');
+    const animations = section('Аниме', cards(animeItems), 'grid');
+    const personCards = (people.value || []).map(person => '<div class="person f" tabindex="-1" data-tmdbp="' +
+      esc(person.id) + '" data-k="pe' + esc(person.id) + '"><div class="pha">' +
+      (person.photo ? '<img loading="lazy" src="' + esc(person.photo) + '" alt="">' : '<span>' + esc((person.name || '?')[0]) + '</span>') +
+      '</div><b>' + esc(person.name) + '</b>' + (person.dept ? '<small>' + esc(person.dept) + '</small>' : '') + '</div>').join('');
+    results.innerHTML = (animeFirst ? animations + films : films + animations) + section('Люди',personCards,'track people');
+    if (!results.innerHTML) {
+      const failed = [media,anime,people].some(result => result.status === 'rejected');
+      results.innerHTML = failed
+        ? '<div class="empty"><b>Поиск временно недоступен</b><button type="button" class="btn f" tabindex="-1" data-k="search:retry" data-search-retry>Повторить</button></div>'
+        : '<div class="empty"><b>Ничего не нашли</b><span>Попробуйте другое название.</span></div>';
+    }
+    hookImages(results);
+    return Boolean(results.querySelector('.f'));
+  }
+
+  function row(film, item, i) {
+    const poster = item && posterOf(item);
+    const inner = '<span class="tv-google-poster" aria-hidden="true">' + ico('film') +
+      (poster ? '<img src="' + esc(poster) + '" alt="" loading="lazy">' : '') +
+      '</span><span class="tv-google-copy"><span class="tv-google-title"><b>' + esc(film.title) +
+      '</b><small>' + esc(film.year) + '</small></span><span class="tv-google-description">' + esc(film.description) +
+      '</span>' + (item === null ? '<small class="tv-google-unmatched">Нет точного совпадения</small>' : '') + '</span>';
+    return item ? '<button type="button" class="tv-google-result f" tabindex="-1" data-k="google:' + i +
+      '" data-google-index="' + i + '" data-google-row="' + i + '">' + inner + '</button>'
+      : '<article class="tv-google-result" data-google-row="' + i + '">' + inner + '</article>';
+  }
+
+  function paintGoogle(cache, request) {
+    results.innerHTML = '<section class="tv-google-results"><h2>Рекомендации Google</h2><div class="tv-google-list">' +
+      cache.films.map((film, i) => row(film,cache.matches[i],i)).join('') + '</div></section>';
+    const rest = cache.films.map((film, i) => ({film,i})).filter(({i}) => cache.matches[i] === undefined);
+    if (!rest.length) return;
+    message('Подбираем карточки…');
+    const isCurrent = () => active(request,cache.query) && r.google;
+    const sources = {tmdb,tmdbCard,search,anime:title => aoCall('search',title),animeCard:aoCompactToTv};
+    void google.match(rest.map(x=>x.film),sources,isCurrent,(item,index)=>{
+      const {film,i}=rest[index];
+      cache.matches[i]=item;
+      const target=results.querySelector('[data-google-row="' + i + '"]');
+      if (target) target.outerHTML=row(film,item,i);
+    }).finally(()=>{if(isCurrent())message('');});
+  }
+
+  ai.onclick = async () => {
+    const query = q.value.trim();
+    if (requesting) return;
+    if (query.length < 2) { message('Введите запрос о фильмах.'); q.focus(); return; }
+    if (!google) { message('Рекомендации Google в этой сборке недоступны.'); return; }
+    clearTimeout(searchT);
+    const request = ++searchSeq;
+    r.google = true;
+    requesting = true;
+    ai.setAttribute('aria-busy','true');
+    ai.focus({preventScroll:true});
+    results.innerHTML = '';
+    message('Ждём ответ Google…');
+    const response = await google.request(query);
+    if (!active(request,query)) return;
+    requesting = false;
+    ai.removeAttribute('aria-busy');
+    const films = Array.isArray(response?.films) ? response.films.filter(film => typeof film?.title === 'string' &&
+      Number.isInteger(film.year) && film.year >= 1888 && film.year <= 2100 && typeof film.description === 'string' && film.description.trim()).slice(0,12) : [];
+    if (!films.length) { message(google.messages[response?.error] || google.messages.NO_FILMS); return; }
+    message('');
+    googleSearchCache = {query, films, matches:[]};
+    paintGoogle(googleSearchCache,request);
+  };
+
+  results.onclick = event => {
+    if (event.target.closest('[data-search-retry]')) { void run().then(found=>{if(found)openFirst();}); return; }
+    const button = event.target.closest('[data-google-index]');
+    const item = button && googleSearchCache?.matches[Number(button.dataset.googleIndex)];
+    if (item) go('details',{id:item.id});
+  };
+  results.addEventListener('error',event=>{
+    if(event.target.matches?.('.tv-google-poster img'))event.target.remove();
+  },true);
+  q.oninput=()=>{
+    clearTimeout(searchT);
+    ++searchSeq;
+    resetGoogle();
+    if(q.value.trim().length>=2)searchT=setTimeout(()=>{if(alive(token))void run();},350);
+    else results.innerHTML='<div class="empty"><b>Что будем смотреть?</b><span>Введите название фильма или сериала.</span></div>';
+  };
+  q.setAttribute('enterkeyhint','search');
+  q.onkeydown=async event=>{
+    if(event.key!=='Enter'||event.isComposing)return;
+    event.preventDefault();
+    clearTimeout(searchT);
+    const found=await run();
+    if(!alive(token))return;
     q.blur();
-    if (found) setTimeout(() => ($('#sres .card') || $('#sres .person'))?.focus({ preventScroll: true }), 150);
+    if(found)openFirst();else ai.focus({preventScroll:true});
   };
-  if(typeof r.query==='string'&&r.query.trim().length>=2){q.value=r.query;await run();if(!alive(t))return;}
-  q.focus({ preventScroll: true });
+  const query=typeof r.query==='string'?r.query.trim():'';
+  q.value=query;
+  if(query.length>=2&&r.google&&google&&googleSearchCache?.query===query)paintGoogle(googleSearchCache,++searchSeq);
+  else if(query.length>=2)await run();
+  if(alive(token))q.focus({preventScroll:true});
 }
 
 function seasonsOf(d) {
@@ -787,12 +1105,71 @@ async function renderDetails(r, t) {
   if (serial) paintEps($('#dSeasons'), $('#dEps'), s0, 'd');
   $('[data-act=watch]').focus({ preventScroll: true });
   tmEnhance(d, t);
-  if (r.autoplay) $('[data-act=watch]').click();
+  if (r.autoplay) { delete r.autoplay; $('[data-act=watch]').click(); }
 }
 
 /* ================= TMDB: кадры, логотип, рекомендации ================= */
 const TV_TYPES = [3, 4, 5, 7], MOVIE_TYPES = [1, 2, 6];
 const TMI = (p, size) => 'https://image.tmdb.org/t/p/' + size + p;
+function tmdbCardIdentity(value) {
+  const match = /^tmdb:(?:(movie|tv):)?([1-9]\d*)$/.exec(String(value));
+  return match && Number.isSafeInteger(+match[2]) ? {kind:match[1] || 'movie', id:+match[2]} : null;
+}
+const mediaRouteId = value => /^(?:ao:|tmdb:)/.test(String(value)) ? normalizeLegacyTmdbKey(String(value)) : Number(value);
+function tmdbCard(item, kind = item?.media_type) {
+  if (!item || !tmdbCardIdentity('tmdb:' + kind + ':' + item.id)) return null;
+  const date = String(item.release_date || item.first_air_date || '');
+  const name = item.title || item.name || item.original_title || item.original_name;
+  if (!name || item.adult) return null;
+  const ids = item.genre_ids || item.genres?.map(g => g.id) || [];
+  const anime = ids.includes(16) && item.original_language === 'ja';
+  const type = ids.includes(16) ? (anime ? (kind === 'tv' ? 7 : 6) : (kind === 'tv' ? 5 : 2)) : kind === 'movie' ? 1 : ids.some(g => [10763,10764,10767].includes(g)) ? 4 : 3;
+  return {id:'tmdb:' + kind + ':' + item.id, tmdbId:Number(item.id), kind, type, name, origin_name:item.original_title || item.original_name || '', poster:item.poster_path ? TMI(item.poster_path,'w342') : '', alt:item.poster_path || '', year:Number(date.slice(0,4)) || 0, date, tmdb_rating:Number(item.vote_average) || 0, overview:item.overview || ''};
+}
+const tmdbArtParams = { append_to_response:'images,recommendations,external_ids,credits', include_image_language:'ru,en,ja,null' };
+async function tmdbTitleInfo(identity) {
+  const {kind,id} = identity;
+  const x = await tmdb('/' + kind + '/' + id, kind === 'tv' ? {...tmdbArtParams,append_to_response:tmdbArtParams.append_to_response + ',aggregate_credits'} : tmdbArtParams);
+  if (Number(x.id) !== id) throw new Error('TMDB identity mismatch');
+  const card = tmdbCard(x,kind);
+  if (!card) throw new Error('TMDB title unavailable');
+  let overview = x.overview;
+  if (!overview) { try { overview = (await tmdb('/' + kind + '/' + id,{language:'en-US'})).overview; } catch {} }
+  const credit = p => ({id:p.id, tmdb:true, name:p.name || p.original_name, avatar_url:p.profile_path ? TMI(p.profile_path,'w185') : '', characters:p.character ? [p.character] : [...new Set((p.roles || []).map(r => r.character).filter(Boolean))].slice(0,2)});
+  const actors = (x.aggregate_credits?.cast || x.credits?.cast || []).filter(p => p.id).map(credit);
+  const directors = [...new Map((x.aggregate_credits?.crew || x.credits?.crew || []).filter(p => p.id && (p.job === 'Director' || p.jobs?.some(j => j.job === 'Director'))).map(p => [p.id,credit(p)])).values()];
+  const runtime = x.runtime || x.episode_run_time?.[0];
+  const seasons = (x.seasons || []).filter(s => s.season_number > 0 && s.episode_count > 0);
+  return {...card, parts:[], _tmdb:x, episodes:Object.fromEntries(seasons.map(s => [s.season_number,Array.from({length:s.episode_count},(_,i)=>i+1)])), people:{actors,directors}, info:{description:overview || '',name_eng:card.origin_name, time:runtime ? runtime + ' мин.' : '', country:(x.production_countries || []).map(c => c.name),genre:(x.genres || []).map(g => g.name), premier:card.date, director:directors.map(p => p.name)}};
+}
+async function tmdbLumaSource(d) {
+  const titleKey = value => String(value || '').toLowerCase().replace(/ё/g,'е').normalize('NFKC').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+  const names = [d.name,d.origin_name].filter((s,i,a) => titleKey(s) && a.findIndex(x => titleKey(x) === titleKey(s)) === i);
+  if (!names.length || !d.year) return null;
+  const lists = await Promise.all(names.map(name => Promise.race([search(name),wait(6500).then(() => null)]).catch(() => null)));
+  if (lists.some(list => !Array.isArray(list))) return null;
+  const matches = new Map();
+  for (const row of lists.flat()) {
+    if (!/^\d+$/.test(String(row.id)) || Number(row.type) !== d.type || Number(row.year) !== d.year) continue;
+    const aliases = [row.name,row.origin_name].map(titleKey);
+    if (names.every(n => aliases.includes(titleKey(n)))) matches.set(String(row.id),row.id);
+  }
+  if (matches.size !== 1) return null;
+  const [id] = matches.values();
+  const source = await Promise.race([info(id),wait(5000).then(() => null)]).catch(() => null);
+  if (!source?.iframe_uri || String(source.id) !== String(id)) return null;
+  const imdb = d._tmdb.external_ids?.imdb_id || d._tmdb.imdb_id;
+  const sourceImdb = source.external_ids?.imdb || source.external_ids?.imdb_id;
+  const sourceTmdb = source.external_ids?.tmdb || source.external_ids?.tmdb_id;
+  if ((imdb && sourceImdb && String(imdb) !== String(sourceImdb)) || (sourceTmdb && String(sourceTmdb) !== String(d.tmdbId))) return null;
+  if (d.kind === 'tv' && !seasonsOf(source).some(s => s.episodes.length)) return null;
+  return source;
+}
+function tmdbLumaPlayable(d,season,episode) {
+  if (!d._tmdb) return true;
+  if (!d.iframe_uri) return false;
+  return d.kind === 'movie' || (d._lumaEpisodes?.[season] || []).some(e => String(e) === String(episode));
+}
 const tmCache = new Map();
 async function tmdb(path, params = {}, fresh = false) {
   const key = S.secrets && S.secrets.tmdb, shared = !key;   // своего ключа нет: идём через общий посредник
@@ -838,6 +1215,7 @@ function tmFind(d) {
   const p = tmFindRaw(d); tmFindCache.set(ck, p); p.catch(() => tmFindCache.delete(ck)); return p;
 }
 async function tmFindRaw(d) {
+  if (d._tmdb) return tmdbArt(d._tmdb, d.kind, d.info?.description || '');
   const kind = TV_TYPES.includes(Number(d.type)) ? 'tv' : 'movie';
   let found = null;const anime=[6,7].includes(Number(d.type));
   const clean=x=>anime?String(x||'').replace(/\s*\[(?:ТВ|TV)[-\s]*\d+[^\]]*\]/gi,'').replace(/(\((?:19|20)\d{2}\))\s+\d+\s*$/,'$1').replace(/\s+(?:(?:season|сезон)\s*\d+(?:\s*(?:part|часть)\s*\d+)?|\d+(?:st|nd|rd|th)\s+season)\s*$/i,'').replace(/\s*\((?:19|20)\d{2}\)\s*$/g,'').trim():String(x||'').trim();
@@ -854,11 +1232,14 @@ async function tmFindRaw(d) {
   }
   if (!found) return null;
   const x = await tmdb('/' + kind + '/' + found.id, { append_to_response: 'images,recommendations,external_ids', include_image_language: anime ? 'ru,en,ja,null' : 'ru,en,null' });
+  const safeOverview=!anime&&Number(d.year)&&Math.abs(Number(d.year)-Number(String(x.first_air_date||x.release_date||'').slice(0,4)))<=1&&names.some(n=>nrm(n)&&[x.name,x.original_name,x.title,x.original_title].some(v=>nrm(v)===nrm(n)))?String(x.overview||'').trim():'';
+  return tmdbArt(x,kind,safeOverview);
+}
+function tmdbArt(x,kind,overview) {
   const bds = (x.images?.backdrops || []).slice().sort((a, b) => b.vote_average - a.vote_average).slice(0, 14).map((b) => b.file_path);
   const logos = x.images?.logos || [];
   const logo = (logos.find((l) => l.iso_639_1 === 'ru') || logos.find((l) => l.iso_639_1 === 'en') || logos[0])?.file_path || '';
-  const safeOverview=!anime&&Number(d.year)&&Math.abs(Number(d.year)-Number(String(x.first_air_date||x.release_date||'').slice(0,4)))<=1&&names.some(n=>nrm(n)&&[x.name,x.original_name,x.title,x.original_title].some(v=>nrm(v)===nrm(n)))?String(x.overview||'').trim():'';
-  return { overview:safeOverview, kind, tmdb: found.id, vote: Number(x.vote_average) || 0, imdb: x.imdb_id || (x.external_ids && x.external_ids.imdb_id) || '', backdrop: x.backdrop_path || bds[0] || '', shots: bds, logo, recs: (x.recommendations?.results || []).slice(0, 16) };
+  return { overview, kind, tmdb: x.id, record: x, vote: Number(x.vote_average) || 0, imdb: x.imdb_id || (x.external_ids && x.external_ids.imdb_id) || '', backdrop: x.backdrop_path || bds[0] || '', shots: bds, logo, recs: (x.recommendations?.results || []).slice(0, 16) };
 }
 async function matchRec(t, kind) {
   const types = kind === 'tv' ? TV_TYPES : MOVIE_TYPES;
@@ -947,7 +1328,7 @@ function renderImport() {
   impWaiting = !!url;
   let qr = '';
   if (url) { const q = qrcode(0, 'M'); q.addData(url); q.make(); qr = q.createSvgTag({ cellSize: 6, margin: 0, scalable: true }); }
-  view.innerHTML = `<div class="page tv-import-page">${tvCatalogHeader('Восстановить данные','Перенесите резервную копию Luma с телефона.','НАСТРОЙКИ LUMA')}<div class="imp"><ol>
+  view.innerHTML = `<div class="page tv-import-page">${tvUtilityHeader('Восстановить данные')}<div class="imp"><ol>
     <li>В Luma для Windows: Настройки → Резервная копия → сохраните файл .luma (лучше с паролем).</li>
     <li>Перекиньте файл на телефон — через мессенджер, облако или кабель.</li>
     <li>Наведите камеру телефона на QR-код справа и откройте страницу (телефон и ТВ в одной Wi-Fi сети).</li>
@@ -982,7 +1363,8 @@ function playItem(d, seasons, season, episode, opts = {}) {
   window.pauseDetailBackground?.();
   const key = progKey(d.id, season, episode);
   const resume = opts.fromStart ? null : resumeInfo(d.id, season, episode);
-  playing = { d, seasons, season, episode, key, resumeT: resume ? resume.t : 0, restoreState:opts.restoreState || null, startedAt: Date.now() };
+  const returnFocus = opts.returnFocus || playing?.returnFocus || document.activeElement?.dataset?.k;
+  playing = { d, seasons, season, episode, key, returnFocus, resumeT: resume ? resume.t : 0, restoreState:opts.restoreState || null, startedAt: Date.now() };
   adActive = false;
   addHistory(d, season, episode);
   let url = d.iframe_uri || '';
@@ -996,9 +1378,19 @@ function playItem(d, seasons, season, episode, opts = {}) {
 }
 function closePlayer() {
   try { if (window.syncAfterPlay) syncAfterPlay(); } catch {}
+  const focus = playing?.returnFocus;
   $('#player').classList.add('hidden'); $('#plPick').classList.add('hidden');
   plFrame.src = 'about:blank'; playing = null;
-  if (route.name === 'details') { const k = document.activeElement?.dataset?.k; show(route, { scroll: view.scrollTop, focus: k || 'watch' }); }
+  restorePlaybackFocus(focus);
+}
+function restorePlaybackFocus(focus) {
+  if (route.name === 'details') {
+    const detailTab = typeof DX !== 'undefined' && DX?.tab || route.detailTab;
+    show({ ...route, detailTab }, { scroll:view.scrollTop, focus:focus || 'watch' });
+    return;
+  }
+  const previous = focus && $$('.f').find(el => el.dataset.k === focus && el.getClientRects().length);
+  if (previous) previous.focus({ preventScroll:true });
   else focusFirst();
 }
 function nextEpisode(dir) {
@@ -1064,7 +1456,7 @@ function toastSync(msg) {
   clearTimeout(toastT); toastT = setTimeout(() => { t.classList.remove('on'); setTimeout(() => t.classList.remove('q'), 350); }, 2600);
 }
 function dlg(html) { const m = $('#modal'); if (route.name === 'settings' && m.classList.contains('hidden')) m.dataset.returnSettings = document.activeElement?.dataset?.k || ''; m.innerHTML = `<div class="dlg">${html}</div>`; m.classList.remove('hidden'); $('.f', m)?.focus({ preventScroll: true }); }
-function closeDlg() { window.__in?.ins?.forEach(i=>{if(i.type==='password')i.value='';}); window.__in=null; const modal=$('#modal'),character=modal.dataset.returnCharacter,returnSport=modal.dataset.returnSport,returnGenre=modal.dataset.returnGenre,returnSettings=modal.dataset.returnSettings,refreshSport=!!modal.querySelector('[data-sport-follow-dirty]');delete modal.dataset.returnCharacter;delete modal.dataset.returnSport;delete modal.dataset.returnGenre;delete modal.dataset.returnSettings;modal.classList.add('hidden'); if(refreshSport&&route?.name==='sport'&&!route.panel&&typeof sportMode!=='undefined'&&sportMode==='followed'){show({name:'sport'},{focus:'sport:followed'});return;} if (playerOpen()) plFrame.focus(); else if(returnSettings && route.name==='settings') $$('.f',view).find(x=>x.dataset.k===returnSettings)?.focus({preventScroll:true}); else if(returnGenre) $$('.f',view).find(x=>x.dataset.k===returnGenre)?.focus({preventScroll:true}); else if(returnSport) $$('.f',view).find(x=>x.dataset.k===returnSport)?.focus({preventScroll:true}); else if(character!==undefined) ($(`[data-character="${character}"]`)||$('[data-dtab="characters"]'))?.focus({preventScroll:true}); }
+function closeDlg() { window.__in?.ins?.forEach(i=>{if(i.type==='password')i.value='';}); window.__in=null; const modal=$('#modal'),character=modal.dataset.returnCharacter,returnGenre=modal.dataset.returnGenre,returnSettings=modal.dataset.returnSettings;delete modal.dataset.returnCharacter;delete modal.dataset.returnGenre;delete modal.dataset.returnSettings;modal.classList.add('hidden'); if (playerOpen()) plFrame.focus(); else if(returnSettings && route.name==='settings') $$('.f',view).find(x=>x.dataset.k===returnSettings)?.focus({preventScroll:true}); else if(returnGenre) $$('.f',view).find(x=>x.dataset.k===returnGenre)?.focus({preventScroll:true}); else if(character!==undefined) ($(`[data-character="${character}"]`)||$('[data-dtab="characters"]'))?.focus({preventScroll:true}); }
 
 window.lumaBack = () => {
   if (window.npBack && window.npBack()) return true;
@@ -1095,12 +1487,17 @@ document.addEventListener('click', (e) => {
 document.addEventListener('click', async (e) => {
   const el = e.target.closest('.f'); if (!el) return;
   if (el.dataset.catalogRetry) { if (el.dataset.catalogRetry === 'next') { el.parentElement.remove(); await loadMore(renderToken, false); $('#grid [data-catalog-retry]')?.focus({preventScroll:true}); } else show(route); return; }
-  if (el.dataset.tab) { stopImport(); const k = el.dataset.tab; if(k==='notifications'){go('notifications');return;} const top = ['home', 'mine', 'search', 'settings', 'tv', 'lists', 'sport'].includes(k); topLevel(top ? k : 'section', top ? {} : { sec: k }); return; }
+  if (el.dataset.animeSource) {
+    const source = el.dataset.animeSource;
+    if (source !== (route.source || 'animeon')) show({name:'section',sec:'anime',source},{scroll:0,focus:el.dataset.k});
+    return;
+  }
+  if (el.dataset.tab) { stopImport(); const k = el.dataset.tab; if(k==='notifications'){go('notifications');return;} const top = ['home', 'mine', 'search', 'settings', 'tv', 'lists'].includes(k); topLevel(top ? k : 'section', top ? {} : { sec: k }); return; }
   if (el.classList.contains('card') && el.dataset.id) {
     const id=el.dataset.id,entry=S.history.find(h=>String(h.id)===id);
     if(entry&&/^vk:-?\d+_\d+$/.test(id)){playVkTitle(entry,[],null,null,{id:id.slice(3)});return;}
     if(entry&&/^rutube:[a-f\d]{32}$/i.test(id)){playRutubeTitle(entry,[],null,null,{id:id.slice(7),duration:entry.rutubeDuration||0});return;}
-    go('details', { id: /^ao:/.test(id) ? id : +id }); return;
+    go('details', { id: mediaRouteId(id) }); return;
   }
   if (el.dataset.tmdbp) { go('person', { tmdb: +el.dataset.tmdbp }); return; }
   if (el.dataset.htab) { HERO.picked = true; heroSwitch(el.dataset.htab, true); return; }
@@ -1116,30 +1513,33 @@ document.addEventListener('click', async (e) => {
   }
   if (el.dataset.sectionRandom && route.name === 'section') {
     if (el.dataset.busy) return;
-    const state = { sec: secState.sec, genre: secState.genre, sort: secState.sort, gen: secState.gen };
+    const state = secState;
     const excluded = new Set([...S.history, ...S.favs].map(x => String(x.id)));
     el.dataset.busy = '1'; el.setAttribute('aria-busy', 'true');
     let options = [];
     try {
       const page = 1 + Math.floor(Math.random() * 8);
-      options = (await catalog({ cat: SECTIONS[state.sec].cat, page, limit: 30, sort: state.sort === 'new' ? 'popular' : state.sort, last: state.sort === 'new', genre: state.genre }))
-        .filter(x => x.id != null && !excluded.has(String(x.id)) && (!(state.sort === 'imdb' || state.sort === 'kp') || ((x.views || 0) >= (state.sort === 'imdb' ? 30 : 5) && rate(x) > 0)));
+      const items = state.tm ? (await tvTmdbCatalogPage({...state,page})).items : await catalog({cat:SECTIONS[state.sec].cat,page,limit:30,sort:state.sort === 'new' ? 'popular' : state.sort,last:state.sort === 'new',genre:state.genre});
+      options = items.filter(x => x.id != null && tvReleasedPoster(x) && !excluded.has(String(x.id)) && (!(state.sort === 'imdb' || state.sort === 'kp') || ((x.views || 0) >= (state.sort === 'imdb' ? 30 : 5) && rate(x) > 0)));
     } catch {}
     delete el.dataset.busy; el.removeAttribute('aria-busy');
     if (route.name !== 'section' || secState.gen !== state.gen) return;
     if (!options.length) options = $$('#grid .card[data-id]').filter(x => !excluded.has(String(x.dataset.id))).map(x => ({id:x.dataset.id}));
     if (!options.length) { toast(secState.loading ? 'Каталог ещё загружается' : 'Не удалось найти новый тайтл в этом разделе'); return; }
     const id = String(options[Math.floor(Math.random() * options.length)].id);
-    if (/^ao:/.test(id)) go('details', { id }); else if (Number.isSafeInteger(Number(id)) && Number(id)>0) go('details', { id: Number(id) });
+    go('details',{id:mediaRouteId(id)});
     return;
   }
   if (el.dataset.flt && route.name === 'section') {
-    const k = el.dataset.flt, cur = { sec: secState.sec, sort: secState.sort, genre: secState.genre };
+    const k = el.dataset.flt, cur = { sec: secState.sec, sort: secState.sort, genre: secState.genre, source:secState.source };
     const go2 = (patch) => show({ name: 'section', ...cur, ...patch }, { scroll: 0, focus: 'flt:' + k });
-    if (k === 'sort') pickDlg('Сортировка', SORTS.map(([v, l]) => ({ label: l, on: v === cur.sort, v })), (o) => go2({ sort: o.v }));
+    if (k === 'sort') pickDlg('Сортировка', (secState.tm ? tvTmdbBrowseSorts : SORTS).map(([v, l]) => ({ label: l, on: v === cur.sort, v })), (o) => go2({ sort: o.v }));
     else if (k === 'gen' && ['films','series'].includes(cur.sec)) tvChooseAnimeGenres('luma');
-    else if (k === 'gen') pickDlg('Жанр', [{ label: 'Все жанры', on: !cur.genre, v: '' }, ...[...(cur.genre && !GENRES.includes(cur.genre) ? [cur.genre] : []), ...GENRES].map((g) => ({ label: g, on: g === cur.genre, v: g }))], (o) => go2({ genre: o.v }));
-    else pickDlg('Раздел', SEC_TYPES.map((v) => ({ label: SECTIONS[v].title, on: v === cur.sec, v })), (o) => go2({ sec: o.v }));
+    else if (k === 'gen') {
+      const options = [...new Set([cur.genre,...(secState.tm ? tvTmdbGenres(cur.sec) : GENRES)].filter(Boolean))];
+      pickDlg('Жанр', [{label:'Все жанры',on:!cur.genre,v:''}, ...options.map(g => ({label:g,on:g === cur.genre,v:g}))], o => go2({genre:o.v}));
+    }
+    else pickDlg('Раздел', SEC_TYPES.map((v) => ({ label: SECTIONS[v].title, on: v === cur.sec, v })), (o) => go2({ sec:o.v,source:o.v === cur.sec ? cur.source : undefined }));
     return;
   }
   if (el.dataset.sort && route.name === 'section') { show({ name: 'section', sec: secState.sec, sort: el.dataset.sort, genre: secState.genre }, { scroll: 0, focus: el.dataset.k }); return; }
@@ -1154,6 +1554,7 @@ document.addEventListener('click', async (e) => {
   if (el.dataset.ep) {
     const { d, seasons } = det;
     $('#plPick').classList.add('hidden');
+    if (d._tmdb && !d._vk && !d._rutube && !tmdbLumaPlayable(d, el.dataset.season, el.dataset.ep)) { tvEpisodeSources(d,seasons,el.dataset.season,el.dataset.ep); return; }
     playItem(d, seasons, el.dataset.season, el.dataset.ep);
     return;
   }
@@ -1162,8 +1563,13 @@ document.addEventListener('click', async (e) => {
   else if (act === 'aoReserve') { const {d,seasons,serial,s0,e0}=det; openAnimeReserve(d,seasons,serial?s0:null,serial?e0:1); }
   else if (act === 'vk') { const {d,seasons,serial,s0,e0}=det; chooseVk(d,seasons,serial?s0:null,serial?e0:null); }
   else if (act === 'rutube') { const {d,seasons,serial,s0,e0}=det; chooseRutube(d,seasons,serial?s0:null,serial?e0:null); }
-  else if (act === 'mainPlayer') { const {d,seasons,serial,s0,e0}=det; delete d._rutube; delete d._vk; playItem(d,seasons,serial?s0:null,serial?e0:null); }
-  else if (act === 'watch') { const { d, seasons, serial, s0, e0 } = det; playItem(d, seasons, serial ? s0 : null, serial ? e0 : null); }
+  else if (act === 'mainPlayer') { const {d,seasons,serial,s0,e0}=det; if (!tmdbLumaPlayable(d,s0,e0)) return; delete d._rutube; delete d._vk; playItem(d,seasons,serial?s0:null,serial?e0:null); }
+  else if (act === 'watch') {
+    const { d, seasons, serial, s0, e0 } = det;
+    const season = serial ? s0 : null, episode = serial ? e0 : null;
+    if (d._tmdb && !d._vk && !d._rutube && !tmdbLumaPlayable(d,season,episode)) tvEpisodeSources(d,seasons,season,episode);
+    else playItem(d,seasons,season,episode);
+  }
   else if (act === 'start') { const { d, seasons, serial, s0, e0 } = det; playItem(d, seasons, serial ? s0 : null, serial ? e0 : null, { fromStart: true }); }
   else if (act === 'fav') { const on = toggleFav(det.d); el.classList.toggle('on', on); el.querySelector('span').textContent = on ? 'В избранном' : 'В избранное'; }
   else if (act === 'import') go('import');

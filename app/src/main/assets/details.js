@@ -54,7 +54,7 @@ async function findTrailers(t) {
     await Promise.all(qs.map(async (q) => {
       try {
         const r = await fetch(tvPx('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(q), '', '', true)); const j = await r.json();
-        for (const v of j.results || []) { if (seen.has(v.id)) continue; const sc = trScore(t, { title: v.title, description: v.description, duration: v.duration }); if (sc) seen.set(v.id, { sc, item: { src: 'Rutube', id: v.id, title: v.title, thumb: v.thumbnail_url, backgroundEligible:TR_WORDS.test(v.title||'')&&sportFree(v)&&!v.is_livestream, url: 'https://rutube.ru/play/embed/' + v.id + '?autoStart=1' } }); }
+        for (const v of j.results || []) { if (seen.has(v.id)) continue; const sc = trScore(t, { title: v.title, description: v.description, duration: v.duration }); if (sc) seen.set(v.id, { sc, item: { src: 'Rutube', id: v.id, title: v.title, thumb: v.thumbnail_url, backgroundEligible:TR_WORDS.test(v.title||'')&&freeRutubeVideo(v)&&!v.is_livestream, url: 'https://rutube.ru/play/embed/' + v.id + '?autoStart=1' } }); }
       } catch {}
     }));
     return [...seen.values()].sort((a, b) => b.sc - a.sc).slice(0, 6).map((x) => x.item);
@@ -72,22 +72,173 @@ async function findTrailers(t) {
   return [...a, ...b];
 }
 function openTrailer(t) {
-  if (t.src === 'YouTube' && NATIVE && NATIVE.openYoutube) { NATIVE.openYoutube(t.id); return; }
+  if (t.src === 'YouTube') { openYoutubeTrailer(t.id); return; }
   if (t.src === 'Rutube' && NATIVE && NATIVE.npStart && typeof playTrailerNative === 'function') return playTrailerNative(t);
   openTrailerWeb(t);
 }
-function openTrailerWeb(t) {
+window.trailerOpen = () => !!$('#trl') && !$('#trl').classList.contains('hidden');
+
+let youtubeTrailer = null, youtubeTrailerSequence = 0;
+const YOUTUBE_PREPARE_TIMEOUT = 8000, YOUTUBE_PLAY_TIMEOUT = 35000;
+const YOUTUBE_EMBED_ORIGIN = 'https://www.youtube-nocookie.com';
+const youtubeTrailerActive = state => youtubeTrailer === state && state.route === route && window.trailerOpen();
+
+function trailerSurface() {
   window.pauseDetailBackground?.();
   let box = $('#trl');
-  if (!box) { $('#stage').insertAdjacentHTML('beforeend', '<div id="trl" class="hidden"><iframe id="trlFrame" allow="autoplay; fullscreen; encrypted-media" allowfullscreen></iframe></div>'); box = $('#trl'); }
-  box.classList.remove('hidden'); box.dataset.youtubeEmbed = t.src === 'YouTube' ? '1' : ''; const f = $('#trlFrame');
-  box.querySelector('#ytExternal')?.remove();
-  if (box.dataset.youtubeEmbed) { const button=document.createElement('button'); button.id='ytExternal'; button.className='btn f'; button.tabIndex=-1; button.textContent='Открыть в YouTube'; button.onclick=()=>{closeTrailer(); NATIVE?.openYoutube(t.id);}; box.append(button); button.focus({preventScroll:true}); }
-  f.onload = () => { if (!box.dataset.youtubeEmbed) f.focus(); };
-  f.src = t.url;
+  if (!box) {
+    $('#stage').insertAdjacentHTML('beforeend', '<div id="trl" class="hidden"></div>');
+    box = $('#trl');
+  }
+  box.classList.remove('hidden');
+  box.replaceChildren();
+  return box;
 }
-function closeTrailer() { const b = $('#trl'); if (!b || b.classList.contains('hidden')) return false; b.classList.add('hidden'); $('#trlFrame').src = 'about:blank'; if (b.dataset.youtubeEmbed) { b.dataset.youtubeEmbed = ''; NATIVE?.clearYoutubeEmbed?.(); } window.resumeDetailBackground?.(); return true; }
-window.trailerOpen = () => !!$('#trl') && !$('#trl').classList.contains('hidden');
+
+function trailerFrame(box) {
+  const frame = document.createElement('iframe');
+  frame.id = 'trlFrame';
+  frame.title = 'Видеоплеер';
+  frame.allow = 'autoplay; fullscreen; encrypted-media';
+  frame.allowFullscreen = true;
+  box.prepend(frame);
+  return frame;
+}
+
+function openTrailerWeb(t) {
+  if (t.src === 'YouTube') { openYoutubeTrailer(t.id); return; }
+  if (window.trailerOpen()) closeTrailer();
+  const frame = trailerFrame(trailerSurface());
+  frame.onload = () => frame.focus();
+  frame.src = t.url;
+}
+
+function youtubeTrailerMessage(state, data) {
+  state.frame.contentWindow?.postMessage(JSON.stringify({ ...data, id:'trlFrame', channel:'widget' }), YOUTUBE_EMBED_ORIGIN);
+}
+
+window.addEventListener('message', event => {
+  const state = youtubeTrailer;
+  if (!state?.frame || !youtubeTrailerActive(state) || event.source !== state.frame.contentWindow
+      || event.origin !== YOUTUBE_EMBED_ORIGIN || state.phase === 'failed') return;
+  let data = event.data;
+  if (typeof data === 'string') { try { data = JSON.parse(data); } catch { return; } }
+  if (['onReady', 'initialDelivery', 'infoDelivery'].includes(data?.event)) {
+    clearInterval(state.sample);
+    if (!state.subscribed) {
+      state.subscribed = true;
+      for (const name of ['onStateChange', 'onError', 'onAutoplayBlocked']) {
+        youtubeTrailerMessage(state, { event:'command', func:'addEventListener', args:[name] });
+      }
+    }
+  }
+  if (data?.event === 'onError') {
+    clearTimeout(state.timer); clearInterval(state.sample);
+    state.phase = 'failed';
+    youtubeTrailerStatus(state, 'YouTube не смог воспроизвести видео.', true);
+    return;
+  }
+  if (data?.event === 'onAutoplayBlocked' && state.phase === 'loading') {
+    youtubeTrailerStatus(state, 'Нажмите воспроизведение в плеере.');
+  }
+  if (data?.event === 'onStateChange' && Number.isInteger(data.info)) state.playerState = data.info;
+  if (data?.event === 'infoDelivery' || data?.event === 'initialDelivery') {
+    if (Number.isInteger(data.info?.playerState)) state.playerState = data.info.playerState;
+    if (Number.isFinite(data.info?.currentTime)) state.currentTime = data.info.currentTime;
+  }
+  if (state.phase !== 'ready' && state.playerState === 1 && state.currentTime > 0.2) {
+    clearTimeout(state.timer); clearInterval(state.sample);
+    state.phase = 'ready';
+    if (document.activeElement === $('#trlRetry')) state.frame.focus();
+    youtubeTrailerStatus(state, '');
+  }
+});
+
+function youtubeTrailerStatus(state, message, failed = false) {
+  if (!youtubeTrailerActive(state)) return;
+  const status = $('#trlStatus');
+  status.classList.toggle('hidden', !message);
+  status.classList.toggle('failed', failed);
+  $('#trlStatusText').textContent = message;
+  $('#trlRetry').classList.toggle('hidden', !failed);
+  if (failed) $('#trlRetry').focus({ preventScroll: true });
+}
+
+function openYoutubeTrailer(id, returnFocus = document.activeElement) {
+  if (!/^[A-Za-z0-9_-]{11}$/.test(String(id || ''))) return;
+  if (window.trailerOpen()) closeTrailer();
+  const box = trailerSurface();
+  const state = { id, request: ++youtubeTrailerSequence, route, returnFocus, phase:'prepare', timer:0, sample:0 };
+  youtubeTrailer = state;
+  box.innerHTML = `<div id="trlStatus" tabindex="-1"><span id="trlStatusText" role="status"></span><button type="button" id="trlRetry" class="btn f hidden">Повторить</button></div>
+    ${NATIVE?.openYoutube ? '<button type="button" id="ytExternal" class="btn f">Открыть в YouTube</button>' : ''}`;
+  $('#trlRetry').onclick = () => openYoutubeTrailer(id, returnFocus);
+  const external = $('#ytExternal');
+  if (external) external.onclick = () => { closeTrailer(); NATIVE.openYoutube(id); };
+  box.onkeydown = event => {
+    const retry = $('#trlRetry'), frame = $('#trlFrame');
+    const targets = [frame, retry?.classList.contains('hidden') ? null : retry, external].filter(Boolean);
+    if (!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(event.key) || !targets.length) return;
+    const direction = ['ArrowLeft','ArrowUp'].includes(event.key) ? -1 : 1;
+    const i = targets.indexOf(document.activeElement);
+    targets[i < 0 ? 0 : (i + direction + targets.length) % targets.length].focus();
+    event.preventDefault();
+  };
+  youtubeTrailerStatus(state, 'Подключаем YouTube…');
+  $('#trlStatus').focus({ preventScroll: true });
+  state.timer = setTimeout(() => {
+    if (!youtubeTrailerActive(state) || state.phase !== 'prepare') return;
+    state.phase = 'failed';
+    NATIVE?.clearYoutubeEmbed?.();
+    youtubeTrailerStatus(state, 'YouTube не подключился за 8 секунд.', true);
+  }, YOUTUBE_PREPARE_TIMEOUT);
+  if (NATIVE?.prepareYoutubeTrailer) NATIVE.prepareYoutubeTrailer(id, state.request);
+  else if (NATIVE?.prepareYoutubeEmbed) NATIVE.prepareYoutubeEmbed(id);
+  else window.lumaYoutubeEmbedReady(id, false, state.request);
+}
+
+window.lumaYoutubeEmbedReady = (id, ok, request) => {
+  const state = youtubeTrailer;
+  if (!state || state.id !== id || (request && request !== state.request) || state.phase !== 'prepare' || !youtubeTrailerActive(state)) return;
+  clearTimeout(state.timer);
+  if (!ok) {
+    state.phase = 'failed';
+    youtubeTrailerStatus(state, 'Не удалось подключить YouTube.', true);
+    return;
+  }
+  state.phase = 'loading';
+  const frame = state.frame = trailerFrame($('#trl'));
+  frame.title = 'YouTube';
+  frame.onload = () => {
+    if (!youtubeTrailerActive(state)) return;
+    if (state.phase === 'loading' && document.activeElement === $('#trlStatus')) frame.focus();
+    youtubeTrailerMessage(state, { event:'listening' });
+  };
+  frame.src = `${YOUTUBE_EMBED_ORIGIN}/embed/${id}?autoplay=1&playsinline=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`;
+  state.sample = setInterval(() => youtubeTrailerMessage(state, { event:'listening' }), 500);
+  youtubeTrailerStatus(state, 'Запускаем видео…');
+  state.timer = setTimeout(() => {
+    if (!youtubeTrailerActive(state) || state.phase !== 'loading') return;
+    clearInterval(state.sample);
+    state.phase = 'slow';
+    youtubeTrailerStatus(state, 'Если видео не началось за 35 секунд, повторите попытку.', true);
+  }, YOUTUBE_PLAY_TIMEOUT);
+};
+
+function closeTrailer() {
+  if (!window.trailerOpen()) return false;
+  const box = $('#trl'), state = youtubeTrailer;
+  youtubeTrailer = null;
+  if (state) {
+    clearTimeout(state.timer); clearInterval(state.sample);
+    NATIVE?.clearYoutubeEmbed?.();
+  }
+  box.onkeydown = null;
+  box.classList.add('hidden'); box.replaceChildren();
+  if (state?.returnFocus?.isConnected) state.returnFocus.focus({ preventScroll: true });
+  window.resumeDetailBackground?.();
+  return true;
+}
 window.trailerBack = closeTrailer;
 
 /* ---------- просмотр кадров на весь экран ---------- */
@@ -123,6 +274,19 @@ async function detailsPrefetch(d) {
   ]);
   return T;
 }
+function tvEpisodeSources(d,seasons,season,episode) {
+  pickDlg(episode ? `Сезон ${season} · серия ${episode}` : 'Источники просмотра', [
+    {label:'VK Видео',open:() => chooseVk(d,seasons,season,episode)},
+    {label:'Rutube',open:() => chooseRutube(d,seasons,season,episode)},
+    {label:'Торренты',open:() => go('torrents',{id:d.id})}
+  ], choice => choice.open());
+}
+function tvHasContinuity(record, kind) {
+  return record && (record.external_ids?.wikidata_id ||
+    (kind === 'movie' && record.belongs_to_collection?.id) ||
+    (kind === 'tv' && record.seasons?.filter(season=>season.season_number > 0).length > 1));
+}
+
 async function renderDetails2(r, t) {
   view.innerHTML = '<div class="empty"><div class="spin"></div></div>';
   const d = await info(r.id);
@@ -145,7 +309,7 @@ async function renderDetails2(r, t) {
   const tabs = [['about', [6,7].includes(Number(d.type)) ? 'Об аниме' : Number(d.type)===4 ? 'О шоу' : [3,5].includes(Number(d.type)) || serial ? 'О сериале' : 'О фильме']];
   if (serial) tabs.push(['eps', 'Серии']);
   if (d._ao?.franchise?.nodes?.length > 1) tabs.push(['franchise', 'Порядок франшизы']);
-  if (d._ao?.animeId) tabs.push(['aoComments','Отзывы AnimeOn']);
+  if (!d._ao && tvHasContinuity(d._tmdb,d.kind)) tabs.push(['filmSeries','Порядок франшизы']);
   if (d._ao?.shikimori) tabs.push(['characters','Персонажи']);
   tabs.push(['trailers', 'Трейлеры']);
   if ((people.actors || []).length || (people.directors || []).length) tabs.push(['cast', 'Актёры']);
@@ -162,7 +326,7 @@ async function renderDetails2(r, t) {
     <div class="btns"><button class="btn primary mini f" tabindex="-1" data-act="watch" data-k="watch">${ico('play')}<span class="lbl">${esc(watch)}</span></button>
       ${rsm ? `<button class="btn mini f" tabindex="-1" data-act="start" data-k="start">${ico('restart')}<span class="lbl">С начала</span></button>` : ''}
       ${d._ao && (d._aoSource==='reserve'||d._rutube||d._vk) && d._ao.selfHosted?.available ? '<button class="btn mini f" tabindex="-1" data-act="aoPrimary" data-k="ao-primary" aria-label="AnimeOn 2.0">' + ico('animePlayer') + '<span class="lbl">AnimeOn 2.0</span></button>' : ''}
-      ${!d._ao && (d._rutube||d._vk) ? '<button class="btn mini f" tabindex="-1" data-act="mainPlayer" data-k="main-player" aria-label="Основной плеер">' + ico('play') + '<span class="lbl">Основной плеер</span></button>' : ''}
+      ${!d._ao && (!d._tmdb || d.iframe_uri) && (d._rutube||d._vk) ? '<button class="btn mini f" tabindex="-1" data-act="mainPlayer" data-k="main-player" aria-label="Основной плеер">' + ico('play') + '<span class="lbl">Основной плеер</span></button>' : ''}
       ${d._ao && d._ao.voiceNames?.length ? '<button class="btn mini f" tabindex="-1" data-act="aoReserve" data-k="reserve" aria-label="Резервный плеер">' + ico('reservePlayer') + '<span class="lbl">Резерв</span></button>' : ''}
       <button class="btn mini f" tabindex="-1" data-act="vk" data-k="vk" aria-label="VK Видео"><img class="rutube-logo" src="platforms/vk-video.svg" alt=""><span class="lbl">VK Видео</span></button>
       <button class="btn mini f" tabindex="-1" data-act="rutube" data-k="rutube" aria-label="Rutube"><img class="rutube-logo" src="platforms/rutube-icon.svg" alt=""><span class="lbl">Rutube</span></button>
@@ -171,7 +335,7 @@ async function renderDetails2(r, t) {
       <button class="btn mini f ${isFav(d.id) ? 'on' : ''}" tabindex="-1" data-act="fav" data-k="fav">${ico('heart')}<span class="lbl">${isFav(d.id) ? 'В избранном' : 'В избранное'}</span></button></div></div></div>
     <div class="dtabs" id="dTabs">${tabs.map(([k, l]) => `<button class="chip f" tabindex="-1" data-dtab="${k}" data-k="tab:${k}" aria-pressed="false">${l}</button>`).join('')}</div>
     <div id="dPanel" class="dpanel"></div></div>`;
-  $('[data-act=watch]').focus({ preventScroll: true });
+  ($('[data-act=watch]') || $('.btns .f'))?.focus({ preventScroll: true });
   if($('#aoAir')) { const target=Date.parse(d._ao.nextEpisodeAt), tick=()=>{const el=$('#aoAir span');if(!alive(t)||!el){clearInterval(timer);return;}const n=Math.max(0,Math.ceil((target-Date.now())/1000));if(!n){el.textContent='Время выхода наступило';clearInterval(timer);return;}const days=Math.floor(n/86400),hours=Math.floor(n/3600)%24,mins=Math.floor(n/60)%60,secs=n%60;el.textContent=days+' д · '+String(hours).padStart(2,'0')+' ч · '+String(mins).padStart(2,'0')+' мин · '+String(secs).padStart(2,'0')+' сек';};const timer=setInterval(tick,1000);tick();}
   if($('#dSeriesAir')&&typeof tvSeriesSchedule==='function'){
     tvSeriesSchedule(d).then(next=>{if(!alive(t)||!DX||DX.token!==t||!next||next.none)return;const day=premiereDay(next.date),slot=$('#dSeriesAir');if(!slot||day===null||day<premiereToday())return;
@@ -180,9 +344,20 @@ async function renderDetails2(r, t) {
     }).catch(()=>{});
   }
   const enhancement=detailsEnhance(d, t);
+  if (d._tmdb) {
+    tmdbLumaSource(d).then(source => {
+      if (!source || !alive(t) || DX?.d !== d) return;
+      d.iframe_uri = source.iframe_uri;
+      d._lumaEpisodes = source.episodes;
+    }).catch(() => {});
+  }
   if(r.detailTab==='more'&&!d._ao){await enhancement;if(!alive(t)||!DX||DX.token!==t)return;}
   const tabLoad=selectTab(tabs.some(([key])=>key===r.detailTab) ? r.detailTab : serial && last?.season ? 'eps' : 'about');
-  if (r.autoplay) $('[data-act=watch]').click();
+  if (r.autoplay) {
+    delete r.autoplay;
+    const button = $('[data-act=watch]');
+    if (button) button.click();
+  }
   if(window.startDetailBackground)window.startDetailBackground(d,t);
   if(r.detailTab && tabLoad?.then)await tabLoad;
 }
@@ -205,14 +380,6 @@ const PANELS = {
       DX.characters=data.filter(x=>x.character?.id).map(x=>({id:x.character.id,name:x.character.russian||x.character.name,image:x.character.image?.preview?'https://shikimori.io'+x.character.image.preview:'',role:(x.roles||[]).includes('Main')?'Главный персонаж':'Персонаж'}));
       p.innerHTML=DX.characters.length?'<div class="tv-detail-section"><span class="person-kicker">SHIKIMORI</span><h2>Персонажи</h2><small>'+DX.characters.length+' '+plural(DX.characters.length,'персонаж','персонажа','персонажей')+'</small></div><div class="tv-character-grid">'+DX.characters.map((x,i)=>`<button class="tv-character f" tabindex="-1" data-character="${i}" data-k="character:${i}"><span class="tv-character-art">${x.image?`<img loading="lazy" src="${esc(tvPx(x.image))}" alt="">`:''}</span><b>${esc(x.name||'Персонаж')}</b><small>${esc(x.role)}</small></button>`).join('')+'</div>':'<div class="empty">Персонажей пока нет</div>';
     }catch{if(DX&&DX.token===token&&DX.tab==='characters')p.innerHTML='<div class="empty">Не удалось загрузить персонажей Shikimori. Попробуйте позже.</div>';}
-  },
-  async aoComments(p, page=1) {
-    const token=DX.token, id=DX.d._ao.animeId; p.innerHTML='<div class="empty"><div class="spin"></div></div>';
-    const result=await aoCall('comments',id,page);if(!DX||DX.token!==token||DX.tab!=='aoComments')return;
-    if(result.error){p.innerHTML='<div class="empty">Отзывы сейчас недоступны</div>';return;}
-    const rows=(result.comments||[]).map((x,i)=>`<div class="blk f" tabindex="-1" data-k="comment:${i}"><b>${esc(x.author)}</b><p class="desc2 ao-comment">${esc(x.body)}</p><span class="sub">${x.likes?'♥ '+Number(x.likes):''}</span></div>`).join('');
-    const navigation=(page>1?`<button class="btn f" tabindex="-1" data-aocommentpage="${page-1}" data-k="comments:prev">‹ Предыдущие</button>`:'')+(result.hasMore?`<button class="btn f" tabindex="-1" data-aocommentpage="${page+1}" data-k="comments:next">Следующие отзывы ›</button>`:'');
-    p.innerHTML='<div class="tv-detail-section"><span class="person-kicker">ANIMEON</span><h2>Отзывы зрителей</h2><small>Могут содержать спойлеры</small></div>'+(rows?'<div class="tv-comments-grid">'+rows+'</div>':'<div class="empty">Отзывов пока нет</div>')+(navigation?`<div class="ao-comment-nav">${navigation}</div>`:'');
   },
   franchise(p) {
     const f=DX.d._ao?.franchise;
@@ -255,8 +422,43 @@ const PANELS = {
   },
   cast(p) {
     const people = DX.d.people || {};
-    const cast=[...(people.directors||[]).map(x=>({x,role:'Режиссёр'})),...(people.actors||[]).map(x=>({x,role:x.characters?.[0]||'Актёр'}))];
-    p.innerHTML = `<div class="tv-detail-section"><span class="person-kicker">СОЗДАТЕЛИ</span><h2>Актёры и съёмочная группа</h2><small>${cast.length} ${plural(cast.length,'человек','человека','человек')}</small></div><div class="tv-cast-grid">${cast.map(({x,role})=>`<button class="tv-cast-card f" tabindex="-1" data-pid="${x.id}" data-k="pp${x.id}"><span class="tv-cast-art">${x.avatar_url?`<img loading="lazy" src="${esc(x.avatar_url)}" alt="">`:`<span>${esc((x.name||'?')[0])}</span>`}</span><span class="tv-cast-copy"><b>${esc(x.name)}</b><small>${esc(role)}</small></span></button>`).join('')}</div>`;
+    const row = (list, heading, type, layout) => list.length ? `<section class="tv-cast-section"><h2>${heading}</h2><div class="${layout}">${list.map(x => `<button class="tv-cast-card f" tabindex="-1" ${x.tmdb?'data-tmdbp':'data-pid'}="${esc(x.id)}" data-k="cast:${type}:${esc(x.id)}"><span class="tv-cast-art">${x.avatar_url?`<img loading="lazy" src="${esc(x.avatar_url)}" alt="">`:`<span>${esc((x.name||'?')[0])}</span>`}</span><span class="tv-cast-copy"><b>${esc(x.name)}</b>${x.characters?.length ? `<small>${esc(x.characters.join(', '))}</small>` : ''}</span></button>`).join('')}</div></section>` : '';
+    p.innerHTML = row(people.directors || [],'Режиссёры','director','track tv-directors') + row(people.actors || [],'Актёры','actor','tv-cast-grid');
+  },
+  async filmSeries(p) {
+    const state = DX, source = state.d._tmdb || state.T?.record;
+    const kind = state.d.kind || state.T?.kind;
+    if (!source || !['movie','tv'].includes(kind)) return;
+    const record = { ...source, media_type: kind };
+    const here = 'tmdb:' + kind + ':' + record.id;
+    const inPanel = () => alive(state.token) && DX === state && state.tab === 'filmSeries';
+    const seasonList = (record.seasons || []).filter(season => season.season_number > 0 &&
+      det.seasons.some(item => Number(item.season) === season.season_number)).sort((a,b) => a.season_number-b.season_number);
+    const seasonArt = (season, current) => {
+      const year = String(season.air_date || '').slice(0,4);
+      const image = season.poster_path ? TMI(season.poster_path,'w342') : posterOf(state.d);
+      return `<button class="card f tv-continuity-season${current ? ' tv-continuity-current' : ''}" type="button" tabindex="-1" data-franchise-season="${season.season_number}" data-k="franchise:season:${season.season_number}"><span class="poster">${image ? `<img src="${esc(image)}" alt="" loading="lazy">` : ''}<span class="tv-continuity-order">${season.season_number}</span></span><span class="t">${esc(season.name || 'Сезон ' + season.season_number)}</span><small class="s">${esc([year, season.episode_count ? plural(season.episode_count,'серия','серии','серий') : ''].filter(Boolean).join(' · '))}</small></button>`;
+    };
+    const writeSection = (name, body, label = '') => body ? `<section class="tv-continuity-section"><div class="tv-continuity-title"><h2>${esc(name)}</h2>${label ? `<span>${esc(label)}</span>` : ''}</div><div class="track">${body}</div></section>` : '';
+    const groupCards = (items, numbered = true) => items.map((item,index) =>
+      `<div class="tv-continuity-entry${item.id === here ? ' tv-continuity-current' : ''}">${numbered ? `<span class="tv-continuity-order">${index+1}</span>` : ''}${cardHTML(item,'franchise:' + item.id,{sub:[item.year,item.id === here ? 'Вы здесь' : ''].filter(Boolean).join(' · ')})}</div>`).join('');
+    const foundations = writeSection('Сезоны по порядку',seasonList.map(season=>seasonArt(season,Number(det.s0)===season.season_number)).join(''));
+    p.innerHTML = foundations + '<div id="tvContinuityCore"></div><div id="tvContinuityRelated"><div class="empty"><div class="spin"></div></div></div>';
+    const load = options => window.lumaContinuity.load(record,tmdb,tmdbCard,options);
+    try {
+      const base = await (state.continuityCore ||= load({ includeRelated:false }));
+      if (!inPanel()) return;
+      if (base.core?.items.length > 1) $('#tvContinuityCore',p).innerHTML = writeSection(base.core.name || 'Порядок выхода',groupCards(base.core.items),base.core.label);
+      const data = await (state.continuity ||= load());
+      if (!inPanel()) return;
+      const groups = data.groups.map(group => writeSection(group.name || 'Отдельная серия фильмов',groupCards(group.items),group.label)).join('');
+      const related = writeSection('Связанные фильмы и сериалы',groupCards(data.related.map(x=>x.item),false));
+      $('#tvContinuityRelated',p).innerHTML = groups || related ? `<h2 class="tv-continuity-heading">Параллельные проекты</h2>${groups}${related}` : (!foundations && !$('#tvContinuityCore',p).innerHTML ? '<div class="empty">Подтверждённых частей пока нет</div>' : '');
+      hookImages(p);
+    } catch {
+      state.continuityCore = state.continuity = null;
+      if (inPanel()) $('#tvContinuityRelated',p).innerHTML = '<div class="empty"><b>Не удалось загрузить франшизу</b><button class="btn f" tabindex="-1" data-franchise-retry="1" data-k="franchise:retry">Повторить</button></div>';
+    }
   },
   async more(p) {
     const { d, inf } = DX, tok = DX.token;
@@ -282,7 +484,8 @@ const PANELS = {
     const recs = await (DX.recsP || Promise.resolve(null));
     if (!DX || DX.token !== tok || DX.tab !== 'more') return;
     const w = $('#simWrap'); if (!w) return;
-    if (recs && recs.length >= 6) { w.innerHTML = `<h3 class="ph3">Рекомендуют зрители</h3><div class="track">${recs.map((x) => cardHTML(x, 'rc:' + x.id)).join('')}</div>`; hookImages(w); return; }
+    if (recs?.length) { w.innerHTML = `<h3 class="ph3">Рекомендуют зрители</h3><div class="track">${recs.map((x) => cardHTML(x, 'rc:' + x.id)).join('')}</div>`; hookImages(w); return; }
+    if (d._tmdb) { w.innerHTML = '<div class="empty">Похожих работ в TMDB пока нет</div>'; return; }
     const cats = { 1: 'films', 2: 'cartoons', 3: 'series', 4: 'tvshows', 5: 'cartoon_series', 6: 'anime_films', 7: 'anime_series' }[d.type] || 'films';
     const gens = (inf.genre || []).slice(0, 3).map((g) => g[0].toUpperCase() + g.slice(1));
     let pool = [];
@@ -308,6 +511,10 @@ async function detailsEnhance(d, t) {
   if (!T) { DX.recsP = Promise.resolve(null); return; }
   if(T.imdb&&(!T.logo||!T.backdrop)){const art=await (T._cinemetaPromise ||= cinemetaArt(T.imdb,T.kind));if (!DX || DX.token !== t || !alive(t)) return;T.cinemetaLogo=art?.logo||'';T.cinemetaBackdrop=art?.background||'';}
   DX.T = T; DX.shots = T.shots || [];
+  if (!d._ao && tvHasContinuity(T.record,T.kind) && !$('[data-dtab=filmSeries]')) {
+    $('#dTabs [data-dtab=trailers]')?.insertAdjacentHTML('beforebegin','<button class="chip f" tabindex="-1" data-dtab="filmSeries" data-k="tab:filmSeries" aria-pressed="false">Порядок франшизы</button>');
+    if (route.detailTab === 'filmSeries') selectTab('filmSeries');
+  }
   if(DX.tab==='about'&&!DX.inf.description&&T.overview){const panel=$('#dPanel .desc2');if(panel)panel.textContent=T.overview;}
   if (T.backdrop || T.cinemetaBackdrop) { const u = T.backdrop ? TMI(T.backdrop, 'w1280') : T.cinemetaBackdrop, im = new Image(); im.onload = () => { const b = $('#dbg'); if (b && alive(t)) { b.style.backgroundImage = `url("${u}")`; b.classList.add('on'); } }; im.src = u; }
   if (T.logo || T.cinemetaLogo) { d._pauseLogo=T.logo?TMI(T.logo,'w500'):T.cinemetaLogo;if(window.npActive?.()&&String(NP.d?.id)===String(d.id)){NP.d._pauseLogo=d._pauseLogo;npPaintPause(NP.st);}if(playerOpen()&&String(playing?.d?.id)===String(d.id)){playing.d._pauseLogo=d._pauseLogo;window.sendReservePauseInfo?.();} const h = $('#dTitle'); if (h) { const img = new Image(); img.className = 'logo-img'; img.alt = d.name; img.onload = () => { if (alive(t)) { h.textContent = ''; h.appendChild(img); h.classList.add('has-logo'); } }; img.src = d._pauseLogo; } }
@@ -316,7 +523,7 @@ async function detailsEnhance(d, t) {
     $('#dTabs [data-dtab=more]')?.insertAdjacentHTML('beforebegin', '<button class="chip f" tabindex="-1" data-dtab="shots" data-k="tab:shots" aria-pressed="false">Кадры</button>');
     PANELS.shots = (p) => { p.innerHTML = `<div class="track shots2">${DX.shots.map((b, i) => `<div class="shot f" tabindex="-1" data-shotbig="${i}" data-k="sh${i}"><img loading="lazy" src="${esc(TMI(b, 'w780'))}" alt=""></div>`).join('')}</div>`; $$('.shots2 img').forEach((im) => { im.onerror = () => { if (!im.dataset.r) { im.dataset.r = 1; setTimeout(() => { im.src = im.src; }, 2500); } else im.closest('.shot')?.remove(); }; }); };
   }
-  DX.recsP = (async () => { const out = []; let i = 0; const rc = T.recs || []; await Promise.all(Array.from({ length: 4 }, async () => { while (i < rc.length) { const x = rc[i++]; const m = await tmMatchCached(x, T.kind).catch(() => null); if (m && m.id !== d.id) out.push({ m, o: i }); } })); return out.sort((a, b) => a.o - b.o).map((x) => x.m); })();
+  DX.recsP = Promise.resolve((T.recs || []).filter(x => x.poster_path).map(x => tmdbCard(x,T.kind)).filter(x => x && x.id !== d.id && Number(x.tmdbId) !== T.tmdb));
   // оценки: TMDB, Letterboxd, Rotten Tomatoes, Metacritic
   const box = () => ($('#dRates') && alive(t) ? $('#dRates') : null);
   if (T.vote) box()?.insertAdjacentHTML('beforeend', rateChip('tmdb', rateCls(T.vote), T.vote.toFixed(1), 'TMDB'));
@@ -332,6 +539,14 @@ async function detailsEnhance(d, t) {
 /* ---------- клики и фокус ---------- */
 document.addEventListener('click', (e) => {
   const el = e.target.closest('.f'); if (!el || route.name !== 'details') return;
+  if (el.dataset.franchiseSeason) {
+    det.s0 = Number(el.dataset.franchiseSeason);
+    det.e0 = det.seasons.find(item=>Number(item.season)===det.s0)?.episodes[0];
+    selectTab('eps');
+    $('[data-dtab="eps"]')?.focus({preventScroll:true});
+    return;
+  }
+  if (el.dataset.franchiseRetry) { DX.tab = ''; selectTab('filmSeries'); return; }
   if(el.dataset.moreRetry){$('[data-dtab="more"]')?.focus({preventScroll:true});DX.tab='';selectTab('more');return;}
   if (el.dataset.dtab) { selectTab(el.dataset.dtab); return; }
   if (el.dataset.character !== undefined && DX.tab==='characters') { openTvCharacter(Number(el.dataset.character)); return; }
@@ -367,11 +582,9 @@ document.addEventListener('keydown',e=>{const el=e.target.closest?.('.tv-charact
 // постер на странице фильма не загрузился: запасной (страница фильма, затем TMDB)
 window.detPoster = async (img) => {
   img.onerror = null; if (!DX || !DX.d) return;
-  const d = DX.d, url = await findPoster(d.id, d.name, d.year, img.src);
+  const d = DX.d, url = await findPoster(d.id, d.name, d.year, img.src, d.type);
   if (url && DX && DX.d === d) { posterFix[d.id] = url; try { localStorage.setItem('luma.tv.pfix', JSON.stringify(posterFix)); } catch {} img.src = url; feedPublish(); }
 };
-
-document.addEventListener('click',e=>{const b=e.target.closest('[data-aocommentpage]');if(!b||!DX||DX.tab!=='aoComments')return;PANELS.aoComments($('#dPanel'),Number(b.dataset.aocommentpage)).then(()=>{const first=$('#dPanel .f');if(first){first.focus({preventScroll:true});first.scrollIntoView({block:'center'});}});});
 
 document.addEventListener('click',e=>{const b=e.target.closest('[data-aofaq]');if(!b)return;const answer=b.parentElement.querySelector('.ao-faq-answer'),open=b.getAttribute('aria-expanded')==='true';b.setAttribute('aria-expanded',String(!open));answer.classList.toggle('hidden',open);});
 

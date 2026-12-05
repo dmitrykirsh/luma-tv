@@ -6,12 +6,13 @@
 <title>Luma</title>
 <link rel="stylesheet" href="fonts.css">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="utility.css">
 </head>
 <body>
 <div id="stage">
   <div id="aurora"><i></i><i></i></div>
 <script>(function(){var s=document.getElementById('stage'),W=innerWidth,H=innerHeight;if(!W||!H)return;var k=Math.min(W/1920,H/1080);s.style.transform='translate('+(W-1920*k)/2+'px,'+(H-1080*k)/2+'px) scale('+k+')';})()</script>
-  <nav id="rail"></nav>
+  <nav id="rail" aria-label="Разделы Luma"></nav>
   <header id="top"></header>
   <main id="view"></main>
   <div id="modal" class="hidden"></div>
@@ -23,6 +24,7 @@
 <script src="hls.min.js"></script>
 <script src="platform-originals-data.js"></script>
 <script src="platform-originals.js"></script>
+<script src="google-recommendations.js"></script>
 <script src="app.js"></script>
 <script src="brands.js"></script>
 <script src="tv.js"></script>
@@ -30,13 +32,14 @@
 <script src="platforms.js"></script>
 <script src="notifications.js"></script>
 <script src="activity.js"></script>
+<script src="media-continuity.js"></script>
 <script src="details.js"></script>
 <script src="person.js"></script>
 <script src="lists.js"></script>
 <script src="actions.js"></script>
 <script src="update.js"></script>
 <script src="nplayer.js"></script>
-<script src="sport.js"></script>
+<script src="shows.js"></script>
 <script src="rutube.js"></script>
 <script src="vkvideo.js"></script>
 <script src="holidays.js"></script>

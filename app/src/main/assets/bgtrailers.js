@@ -33,5 +33,9 @@ window.startDetailBackground=(d,token)=>{
   },2200);
 };
 const previousRouteLeave=window.onRouteLeave;
-window.onRouteLeave=(prev,next)=>{if(previousRouteLeave)previousRouteLeave(prev,next);if(prev?.name==='details')stopDetailBackground();};
+window.onRouteLeave=(prev,next)=>{
+  if(previousRouteLeave)previousRouteLeave(prev,next);
+  if(prev?.name==='details')stopDetailBackground();
+  if(prev!==next && window.trailerOpen?.()) window.trailerBack();
+};
 document.addEventListener('visibilitychange',()=>document.hidden?window.pauseDetailBackground():window.resumeDetailBackground());

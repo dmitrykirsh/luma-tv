@@ -16,8 +16,8 @@ function inputDlg({ title, sub, help, fields, ok = 'Сохранить', onOk })
   const m = $('#modal');
   if (route.name === 'settings' && m.classList.contains('hidden')) m.dataset.returnSettings = document.activeElement?.dataset?.k || '';
   m.innerHTML = `<div class="dlg top"><h3>${esc(title)}</h3>${sub ? `<p class="sub">${esc(sub)}</p>` : ''}${help ? `<div class="help">${help}</div>` : ''}
-    <div class="fields">${fields.map((f) => `<label>${esc(f.label)}</label><input class="din f" tabindex="-1" data-id="${f.id}" data-k="in:${f.id}" type="${f.type === 'password' ? 'password' : 'text'}" value="${esc(f.value || '')}" placeholder="${esc(f.placeholder || '')}" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="next">`).join('')}</div>
-    <div class="derr" id="dErr"></div>
+    <div class="fields">${fields.map((f) => `<label for="setting-input-${esc(f.id)}">${esc(f.label)}</label><input class="din f" tabindex="-1" id="setting-input-${esc(f.id)}" data-id="${esc(f.id)}" data-k="in:${esc(f.id)}" type="${f.type === 'password' ? 'password' : 'text'}" value="${esc(f.value || '')}" placeholder="${esc(f.placeholder || '')}" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="next">`).join('')}</div>
+    <div class="derr" id="dErr" role="status"></div>
     <div class="dbtns"><button class="btn primary f" tabindex="-1" data-dok="1" data-k="din:ok">${esc(ok)}</button><button class="btn f" tabindex="-1" data-dno="1" data-k="din:no">Отмена</button></div></div>`;
   m.classList.remove('hidden');
   const ins = $$('.din', m);
@@ -35,9 +35,11 @@ document.addEventListener('click', async (e) => {
   if (el.dataset.cfn) { closeDlg(); return; }
   if (el.dataset.dno) { window.__in?.ins?.forEach(i=>{if(i.type==='password')i.value='';}); window.__in=null; closeDlg(); return; }
   if (el.dataset.dok && window.__in) {
-    const { fields, onOk, ins } = window.__in; const vals = {}; fields.forEach((f, i) => { vals[f.id] = ins[i].value.trim(); });
+    const dialog = window.__in;
+    const { fields, onOk, ins } = dialog; const vals = {}; fields.forEach((f, i) => { vals[f.id] = ins[i].value.trim(); });
     const err = $('#dErr'); err.textContent = ''; el.disabled = true; el.style.opacity = .6;
     let msg = null; try { msg = await onOk(vals); } catch { msg = 'Не получилось. Проверьте интернет и попробуйте ещё раз.'; }
+    if (window.__in !== dialog || !el.isConnected) return;
     el.disabled = false; el.style.opacity = 1;
     if (msg) err.textContent = msg; else { ins.forEach(i=>{if(i.type==='password')i.value='';}); window.__in = null; closeDlg(); }
   }
@@ -99,7 +101,8 @@ window.lumaFilePicked = async (json) => {
   const chs = tvToChannels(tvParseM3u(r.text, false), '');
   if (!chs.length) { toast('В файле не нашлось каналов (нужен M3U/M3U8)'); return; }
   const id = Math.random().toString(16).slice(2, 10);
-  await IDB.put('pl:' + id, r.text);
+  const stored = await IDB.put('pl:' + id, r.text).catch(() => false);
+  if (!stored) { toast('Не удалось сохранить файл плейлиста'); return; }
   customLists().push({ id, name: (r.name || 'Файл').replace(/\.[^.]+$/, ''), file: true, count: chs.length, enabled: true });
   save(); plChanged(); toast(`Плейлист добавлен: ${chs.length} каналов`);
   if (route.name === 'settings') refreshHere('pfile');
@@ -110,7 +113,7 @@ const ST_SECTIONS = [['sync', 'Google-аккаунт', 'sync', 'Не подкл�
 let stCur = 'sync';
 function renderSettings3(r, t) {
   stCur = r.sec || stCur || 'sync';
-  view.innerHTML = `<div class="page tv-settings-page">${tvCatalogHeader('Настройки','Подключения, устройства и оформление Luma.','LUMA TV')}<div class="st"><nav class="st-nav">${ST_SECTIONS.map(([k, l, ic, sub]) => `<button class="st-it f ${k === stCur ? 'on' : ''}" tabindex="-1" data-st="${k}" data-k="st:${k}" aria-pressed="${k === stCur}"><span class="sti">${ico(ic)}</span><span><b>${l}</b><small>${k === 'sync' ? driveNavSub() : sub}</small></span></button>`).join('')}</nav><div class="st-pane" id="stPane"></div></div></div>`;
+  view.innerHTML = `<div class="page tv-settings-page">${tvUtilityHeader('Настройки')}<div class="st"><nav class="st-nav" aria-label="Разделы настроек">${ST_SECTIONS.map(([k, l, ic, sub]) => `<button type="button" class="st-it f ${k === stCur ? 'on' : ''}" tabindex="-1" data-st="${k}" data-k="st:${k}" aria-pressed="${k === stCur}"><span class="sti" aria-hidden="true">${ico(ic)}</span><span><b>${l}</b><small>${k === 'sync' ? esc(driveNavSub()) : sub}</small></span></button>`).join('')}</nav><div class="st-pane" id="stPane"></div></div></div>`;
   paintPane();
   ($(`[data-st=${stCur}]`) || $('.st-it'))?.focus({ preventScroll: true });
 }
@@ -166,7 +169,16 @@ function paintPane(focusPane = false) {
   }
 }
 let stT = 0;
-document.addEventListener('focusin', (e) => { const el = e.target.closest?.('.f'); if (el && el.dataset.st && route.name === 'settings' && el.dataset.st !== stCur) { clearTimeout(stT); stT = setTimeout(() => { stCur = el.dataset.st; paintPane(); }, 200); } });
+document.addEventListener('focusin', (e) => {
+  clearTimeout(stT);
+  const el = e.target.closest?.('[data-st]');
+  if (!el || route.name !== 'settings' || el.dataset.st === stCur) return;
+  stT = setTimeout(() => {
+    if (document.activeElement !== el || route.name !== 'settings') return;
+    stCur = el.dataset.st;
+    paintPane();
+  }, 160);
+});
 document.addEventListener('click', (e) => {
   const el = e.target.closest('.f'); if (!el || route.name !== 'settings') return;
   if (el.dataset.st) { stCur = el.dataset.st; paintPane(true); $('#stPane .f')?.focus({ preventScroll: true }); return; }
@@ -190,7 +202,7 @@ document.addEventListener('click', (e) => {
   else if (a === 'pllink') addPlaylistDlg();
   else if (a === 'plfile') pickPlaylistFile();
   else if (a === 'plphone') go('plimport');
-  else if (a === 'clearhist') confirmDlg('Очистить историю и место просмотра?', 'Очистить', () => { S.history.forEach((h) => goneMark('h', h.id)); S.history = []; S.progress = {}; save(); toast('История очищена'); refreshHere('d:hist'); });
+  else if (a === 'clearhist') confirmDlg('Очистить историю и место просмотра?', 'Очистить', () => { S.history.forEach(h => goneMark('h', h.id, h.ts)); S.history = []; S.progress = {}; if (S.extra) S.extra.sourceHistory = {}; save(); toast('История очищена'); refreshHere('d:hist'); });
   else if (a === 'clearcache') { for (const k of ['luma.tv.ch2', 'luma.tv.epg', 'luma.tv.rows', 'luma.tv.m', 'luma.tv.lm', 'luma.tv.lb', 'luma.tv.omdb']) { try { localStorage.removeItem(k); } catch {} } tmFindCache.clear(); tmRows = {}; TVD.channels = []; toast('Кэш очищен'); }
 });
 

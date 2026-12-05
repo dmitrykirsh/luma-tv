@@ -1,0 +1,74 @@
+.tv-utility-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  min-height: 64px;
+  margin: 14px 48px 18px;
+}
+.tv-utility-header h1 {
+  font: 690 39px/1.16 var(--display);
+  overflow-wrap: anywhere;
+}
+body:has(.tv-utility-header) #top .ttl { visibility: hidden; }
+
+.tv-library-page .tv-catalog-toolbar,
+.tv-lists-page .tv-catalog-toolbar {
+  border-radius: 14px;
+  background: #16171c;
+}
+.tv-library-page .chip:focus,
+.tv-lists-page .chip:focus,
+.notice-page .btn:focus {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+  background: #302834;
+  color: var(--text);
+  box-shadow: none;
+}
+.tv-library-page .tv-catalog-toolbar .chip:last-child:not(:focus) {
+  color: #ffd9e4;
+  border-color: #ff8daa50;
+}
+
+.notice-page .tv-utility-header {
+  margin-inline: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.notice-page .notice-heading.tv-utility-header { margin: 14px 0 24px; }
+.notice-page .notice-section { font: 660 26px/1.2 var(--display); margin: 26px 0 14px; }
+.notice-page .notice-search input {
+  max-width: 840px;
+  min-height: var(--control-height);
+  padding: 12px 18px;
+  border-radius: var(--control-radius);
+  font: 510 23px var(--body);
+}
+.notice-page .notice-search input:focus { outline-color: var(--focus-ring); }
+.notice-page .notice-row,
+.tv-activity-grid .notice-row {
+  gap: 16px;
+  min-height: 100px;
+  padding: 12px 16px;
+  border-radius: 14px;
+}
+.notice-page .notice-row.f:focus,
+.tv-activity-grid .notice-row.f:focus {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+  background: #25232b;
+}
+.notice-page .notice-art,
+.tv-activity-grid .notice-art {
+  width: 52px;
+  height: 76px;
+  border-radius: 8px;
+}
+.notice-page .notice-art svg, .tv-activity-grid .notice-art svg { width: 27px; height: 27px; }
+.notice-page .notice-copy,
+.tv-activity-grid .notice-copy { color: #b9bdc9; }
+.notice-empty { padding: 58px 22px; color: #b9bdc9; }
+.notice-empty > span { width: 58px; height: 58px; border-radius: 14px; background: var(--surface-2); color: var(--focus-ring); }
+.notice-empty h3 { font-size: 27px; margin: 16px 0 8px; }

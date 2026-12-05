@@ -15,7 +15,7 @@ function exportJson() {
   const x = tvX();
   return JSON.stringify({
     app: 'Luma', format: 1, exportedAt: new Date().toISOString(), version: NATIVE ? NATIVE.version() : '',
-    data: { ...(x.done ? {done:x.done} : {}), ...(x.sourceHistory ? {sourceHistory:x.sourceHistory} : {}), ...(x.watchPrefs ? {watchPrefs:x.watchPrefs} : {}), ...(x.sportFollows ? {sportFollows:x.sportFollows} : {}), ...(x.sportReminders ? {sportReminders:x.sportReminders} : {}), ...(x.playerVoicePrefs ? {playerVoicePrefs:x.playerVoicePrefs} : {}), ...(x.trackedPremieres ? {trackedPremieres:x.trackedPremieres} : {}), favs: S.favs, history: S.history, seen: S.seen, gone: S.gone || {}, progress: S.progress, lists: x.lists || [], tvFav: x.tvFav || [], tvFavMeta: x.tvFavMeta || {}, tvStats: x.tvStats || {}, tvEpgLinks: x.tvEpgLinks || {}, tvCustom: (x.tvCustom || []).filter((e) => e.url), tvLast: x.tvLast || '' },
+    data: { ...(x.done ? {done:x.done} : {}), ...(x.sourceHistory ? {sourceHistory:x.sourceHistory} : {}), ...(x.watchPrefs ? {watchPrefs:x.watchPrefs} : {}), ...(x.sportFollows ? {sportFollows:x.sportFollows} : {}), ...(x.sportReminders ? {sportReminders:x.sportReminders} : {}), ...(x.playerVoicePrefs ? {playerVoicePrefs:x.playerVoicePrefs} : {}), ...(x.trackedPremieres ? {trackedPremieres:x.trackedPremieres} : {}), ...(x.notifications ? {lumaNotifications:tvNotices().items,animeNotificationSnapshot:tvNotices().snapshot} : {}), favs: S.favs, history: S.history, seen: S.seen, gone: S.gone || {}, progress: S.progress, lists: x.lists || [], tvFav: x.tvFav || [], tvFavMeta: x.tvFavMeta || {}, tvStats: x.tvStats || {}, tvEpgLinks: x.tvEpgLinks || {}, tvCustom: (x.tvCustom || []).filter((e) => e.url), tvLast: x.tvLast || '' },
     secrets: syncSecrets(), sync: S.group ? { gid: S.group.id, gkey: S.group.key } : undefined
   });
 }
@@ -45,6 +45,7 @@ const syState = () => {
     (tvX().tvFav || []).slice().sort(), ordered(tvX().tvFavMeta), ordered(tvX().tvStats),
     (tvX().tvCustom || []).slice().sort((a,b)=>String(a.id||a.url||'').localeCompare(String(b.id||b.url||''))), tvX().tvLast || '',
     (tvX().lists||[]).map(l=>[l.url,Number(l.at||0),l.title,l.author,l.count,l.desc,l.names]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))),
+    tvNotices().items, ordered(tvNotices().snapshot),
     ordered(S.gone||{})
   ]);
 };
@@ -55,7 +56,7 @@ function adoptGroup(sy) {
   if (!S.group || sy.gid < S.group.id) { S.group = { id: sy.gid, key: sy.gkey }; save(); syServe(); }   // при двух группах побеждает меньший номер
 }
 function applyIncoming(plain, from, quiet) {
-  let obj; try { obj = JSON.parse(plain); } catch { syStatus('Получены повреждённые данные', 'bad'); return false; }
+  let obj; try { obj = JSON.parse(plain); if (!validTvBackup(obj)) throw Error('FORMAT'); } catch { syStatus('Получены повреждённые данные', 'bad'); return false; }
   const before = syState();
   adoptGroup(obj.sync); adoptGoogle(obj);
   const r = mergeBackup(obj); S.synced = Date.now(); save();
@@ -69,7 +70,7 @@ function refreshUi() {
   try {
     if (playerOpen() || (window.npActive && window.npActive())) return;
     if (route?.name === 'tvguide') { tvGuideUpdate(); return; }
-    if (route && ['home','mine','lists','list','animeCollection','tv','tvworld'].includes(route.name)) show(route, { scroll: view.scrollTop, focus: document.activeElement?.dataset?.k });
+    if (route && ['home','mine','activity','notifications','lists','list','animeCollection','tv','tvworld'].includes(route.name)) show(route, { scroll: view.scrollTop, focus: document.activeElement?.dataset?.k });
   } catch {}
 }
 
@@ -104,7 +105,7 @@ function renderSync(r, t) {
   SY.code = String(1000 + Math.floor(Math.random() * 9000)); SY.found = []; SY.scanning = false; SY.busy = '';
   syServe(); try { NATIVE.syncCode(SY.code); } catch {}
   const has = !!S.group;
-  view.innerHTML = `<div class="page tv-sync-page">${tvCatalogHeader('Синхронизация устройств','Подключите устройства в одной сети, чтобы синхронизировать данные.','НАСТРОЙКИ LUMA')}<div class="sy">
+  view.innerHTML = `<div class="page tv-sync-page">${tvUtilityHeader('Синхронизация устройств')}<div class="sy">
     <div class="sy-code"><small>Код этого устройства</small><b class="big" id="syCode">${SY.code.split('').join(' ')}</b><p>Введите этот код на другом устройстве (компьютер: Luma → Настройки → Синхронизация устройств). Подключить нужно один раз: дальше устройства будут синхронизироваться сами.</p>
       <div class="sy-st" id="syStatus">${esc(SY.status || (has ? 'Устройства группы обмениваются сами: при запуске, после просмотра и по кнопке' : 'Группа устройств ещё не создана'))}</div></div>
     <div class="sy-pc"><h3>Синхронизация по Wi-Fi</h3><p>Последняя: ${esc(S.synced ? new Date(S.synced).toLocaleString('ru', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : 'ещё не было')}${has ? ' · группа ' + esc(S.group.id) : ''}</p>
@@ -158,12 +159,17 @@ window.lumaDriveConnected = (json) => {
 function driveSyncNow() {
   if (DR.busy) return; DR.busy = true;
   DR.msg = 'Синхронизируем…'; renderDriveBox();
-  try { NATIVE.driveFetchRemote(); } catch { DR.busy = false; }
+  try { NATIVE.driveFetchRemote(); } catch { driveFinish('NETWORK'); }
 }
 window.lumaDriveRemote = (json) => {
-  let r = {}; try { r = JSON.parse(json); } catch {}
-  if (r.error) { driveFinish(r.error); return; }
-  if (r.data) { try { const o = JSON.parse(r.data); if (o.secrets) delete o.secrets.google; mergeBackup(o); } catch {} }
+  if (!DR.busy) return;
+  let r; try { r = JSON.parse(json); } catch { driveFinish('FORMAT'); return; }
+  if (!r?.ok) { driveFinish(r?.error || 'NETWORK'); return; }
+  if (Object.hasOwn(r,'data')) {
+    try { const o = JSON.parse(r.data); if (o?.secrets) delete o.secrets.google; mergeBackup(o); }
+    catch { driveFinish('FORMAT'); return; }
+    refreshUi();
+  }
   try { const o = JSON.parse(exportJson()); o.secrets = syncSecrets(false); delete o.sync; NATIVE.driveUpload(JSON.stringify(o)); } catch { driveFinish('NETWORK'); }
 };
 /** Телефон или ПК предлагает вход Google: спрашиваем подтверждение на экране (чтобы чужое устройство в сети не подсунуло аккаунт). */
@@ -173,10 +179,10 @@ window.lumaDriveOffer = (json) => {
     try { if (NATIVE.driveAdopt(o.secret)) { DR.msg = ''; renderDriveBox(); toast('Google-аккаунт подключён'); setTimeout(() => driveSyncNow(), 800); } } catch {}
   });
 };
-window.lumaDriveUploaded = (json) => { let r = {}; try { r = JSON.parse(json); } catch {} driveFinish(r.error); };
+window.lumaDriveUploaded = (json) => { if (!DR.busy) return; let r = {}; try { r = JSON.parse(json); } catch {} driveFinish(r.ok ? undefined : (r.error || 'NETWORK')); };
 function driveFinish(err) {
   DR.busy = false;
-  DR.msg = err ? ({ NO_AUTH: 'Сессия истекла, войдите заново.', NETWORK: 'Нет связи с Google.' }[err] || 'Не получилось синхронизировать.') : 'Готово · ' + new Date().toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
+  DR.msg = err ? ({ NO_AUTH: 'Сессия истекла, войдите заново.', NETWORK: 'Нет связи с Google.', FORMAT: 'Не удалось прочитать копию Luma на Google Диске.' }[err] || 'Не получилось синхронизировать.') : 'Готово · ' + new Date().toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
   renderDriveBox();
   if (!err) { refreshUi(); toastSync('Синхронизация завершена'); }
 }
@@ -232,7 +238,7 @@ document.addEventListener('click', (e) => {
   else if (el.dataset.sy === 'drive-connect') driveConnect();
   else if (el.dataset.sy === 'drive-cancel') { try { NATIVE.driveConnectCancel(); } catch {} DR.connecting = false; renderDriveBox(); }
   else if (el.dataset.sy === 'drive-now') driveSyncNow();
-  else if (el.dataset.sy === 'drive-off') { try { NATIVE.driveDisconnect(); } catch {} DR.msg = ''; DR.wipe = false; renderDriveBox(); }
+  else if (el.dataset.sy === 'drive-off') { try { NATIVE.driveDisconnect(); } catch {} DR.busy = false; DR.msg = ''; DR.wipe = false; renderDriveBox(); }
   else if (el.dataset.sy === 'drive-wipe') { if (!DR.wipe) { DR.wipe = true; renderDriveBox(); } else { DR.wipe = false; DR.msg = 'Удаляем файл с Диска…'; renderDriveBox(); try { NATIVE.driveDeleteRemote(); } catch {} } }
 });
 

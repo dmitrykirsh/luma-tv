@@ -6,8 +6,106 @@ const tvNotices = () => {
   const n = x.notifications;
   if (!n.snapshot || typeof n.snapshot !== 'object') n.snapshot = {};
   if (!Array.isArray(n.items)) n.items = [];
+  else if (n.items.some(item => !item?.id || item.sportReminder)) n.items = n.items.filter(item => item?.id && !item.sportReminder);
   return n;
 };
+function mergeTvNoticeBackup(data) {
+  const n = tvNotices();
+  if (Array.isArray(data.lumaNotifications)) {
+    const byId = new Map();
+    for (const item of [...n.items, ...data.lumaNotifications]) {
+      if (typeof item?.id !== 'string' || !item.id || item.sportReminder) continue;
+      const prev = byId.get(item.id);
+      const latest = prev && Number(prev.at || 0) >= Number(item.at || 0) ? prev : item;
+      byId.set(item.id, { ...latest, read: Boolean(prev?.read || item.read) });
+    }
+    n.items = [...byId.values()].sort((a,b) => Number(b.at || 0) - Number(a.at || 0)).slice(0,200);
+  }
+  const incoming = data.animeNotificationSnapshot;
+  if (incoming && typeof incoming === 'object' && !Array.isArray(incoming)) {
+    for (const [key, value] of Object.entries(incoming)) {
+      if (['__proto__', 'constructor', 'prototype'].includes(key)) continue;
+      const prev = n.snapshot[key];
+      if (!Object.hasOwn(n.snapshot,key) || Number(value?.checkedAt || 0) > Number(prev?.checkedAt || 0)) n.snapshot[key] = value;
+      else if (Array.isArray(prev) && Array.isArray(value)) n.snapshot[key] = [...new Map([...prev, ...value].map(ep => [String(ep), ep])).values()];
+    }
+  }
+  window.updateNoticeBadge?.();
+}
+function markTvNoticesRead(ids) {
+  const changes = tvNotices().items.filter(item => !item.read && (!ids || ids.has(item.id)));
+  if (!changes.length) return true;
+  changes.forEach(item => { item.read = true; });
+  if (!save(true)) {
+    changes.forEach(item => { item.read = false; });
+    toast('Не удалось сохранить отметки о прочтении');
+    return false;
+  }
+  window.updateNoticeBadge();
+  return true;
+}
+
+// Названия полей сохранены для старых напоминаний и обмена с ПК.
+const TV_REMINDER_FIRED_KEY = 'luma.sport.reminders.fired.v1';
+const tvProgrammeReminders = () => ((S.extra ||= {}).sportReminders ||= {});
+function tvProgramReminderKey(channel, programme) { return `tv:${encodeURIComponent(String(channel.id))}:${Number(programme[0])}`; }
+function tvProgramReminderOn(channel, programme) { return Boolean(channel && programme && tvProgrammeReminders()[tvProgramReminderKey(channel,programme)]?.on); }
+function tvReminderFired() {
+  try { const value = JSON.parse(localStorage.getItem(TV_REMINDER_FIRED_KEY) || '{}'); return value && typeof value === 'object' && !Array.isArray(value) ? value : {}; }
+  catch { return {}; }
+}
+function saveTvReminderFired(value) {
+  try { localStorage.setItem(TV_REMINDER_FIRED_KEY, JSON.stringify(value)); } catch {}
+}
+function tvProgramReminderToggle(channel, programme, scope) {
+  const startsAt = Number(programme?.[0]);
+  if (!channel?.id || !Number.isFinite(startsAt) || startsAt <= Date.now()) return false;
+  const entries = tvProgrammeReminders(), id = tvProgramReminderKey(channel,programme), old = entries[id];
+  const on = !old?.on;
+  entries[id] = { id, kind:'tv', title:String(programme[2] || 'Передача').slice(0,240), channelId:String(channel.id), channelName:String(channel.name || 'Телеканал').slice(0,160), channelScope:String(scope || 'all'), startsAt, endsAt:Number(programme[1]) || 0, on, ts:Math.max(Date.now(),Number(old?.ts || 0) + 1) };
+  if (on) {
+    const fired = tvReminderFired();
+    delete fired[`${id}:${startsAt}`];
+    saveTvReminderFired(fired);
+  }
+  save(true);
+  if (on) setTimeout(tvReminderTick,100);
+  return on;
+}
+function tvActiveReminders(now = Date.now()) {
+  return Object.values(tvProgrammeReminders()).filter(item => {
+    if (item?.kind !== 'tv' || !item.on) return false;
+    const start = Number(item.startsAt), end = Number(item.endsAt);
+    return Number.isFinite(start) && now < (end > start ? end : start + 3600000);
+  }).sort((a,b) => a.startsAt - b.startsAt);
+}
+function tvRemoveProgrammeReminder(id) {
+  const entries = tvProgrammeReminders(), item = entries[id];
+  if (item?.kind !== 'tv') return;
+  entries[id] = { ...item, on:false, ts:Math.max(Date.now(),Number(item.ts || 0)+1) };
+  save(true);
+}
+function tvReminderTick() {
+  if (document.hidden) return;
+  const now = Date.now(), fired = tvReminderFired(), due = [];
+  for (const item of tvActiveReminders(now)) {
+    const start = Number(item.startsAt), marker = `${item.id}:${start}`, end = Number(item.endsAt);
+    const deadline = end > start ? Math.min(start + 3600000,end) : start + 3600000;
+    if (now < start - 15 * 60000 || now >= deadline || fired[marker]) continue;
+    fired[marker] = now;
+    const time = new Date(start).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
+    const text = `${now < start ? 'Начало в ' : 'По расписанию начало было в '}${time} · ${item.channelName}`;
+    tvNoticeAdd(tvNotices(),{ id:`reminder:${marker}`, title:item.title, text, tvReminder:{ channelId:item.channelId, scope:item.channelScope } });
+    due.push(`${item.title} · ${text}`);
+  }
+  if (!due.length || !save(true)) return;
+  saveTvReminderFired(Object.fromEntries(Object.entries(fired).filter(([,at]) => Number(at) > now - 90 * 86400000).sort((a,b) => b[1] - a[1]).slice(0,500)));
+  window.updateNoticeBadge();
+  for (const label of due) toast(label);
+}
+setTimeout(tvReminderTick,5000);
+setInterval(tvReminderTick,30000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) tvReminderTick(); });
 let tvNoticeChecking = false, tvNoticeFailures = [];
 const premiereDay = date => {
   if(!/^\d{4}-\d{2}-\d{2}$/.test(String(date||'')))return null;
@@ -65,7 +163,7 @@ async function tvCheckNotices(manual = false) {
     const previous=state.snapshot[key], title=data.title||data.name||entry.item.name,poster=data.poster||entry.item.poster||'',id=entry.slug?'ao:'+entry.slug:Number(entry.item.id);
     if(episodes.length||!Array.isArray(previous)){
       if(Array.isArray(previous)){const seen=new Set(previous.map(String)),added=episodes.filter(ep=>!seen.has(String(ep)));if(added.length)tvNoticeAdd(state,{id:key+':'+added.map(String).join(','),routeId:id,title,poster,text:(entry.slug?'Новые серии AnimeOn: ':'Новые серии: ')+added.map(x=>String(x).replace(':','×')).join(', ')});}
-      state.snapshot[key]=episodes;
+      state.snapshot[key]=[...new Map([...(Array.isArray(previous)?previous:[]),...episodes].map(ep=>[String(ep),ep])).values()];
     }
     if(entry.slug){const airKey='air:'+entry.slug,old=state.snapshot[airKey],oldTime=Date.parse(old||''),next=data.nextEpisodeAt||'',nextTime=Date.parse(next),now=Date.now();
       const postponed=Number.isFinite(nextTime)&&nextTime>now&&nextTime>oldTime;
@@ -82,15 +180,37 @@ window.RENDER.notifications = () => {
   const air=tvUpcoming(),airRows=air.length?'<h3 class="notice-section">Ближайшие серии</h3><div class="notice-list">'+air.map(x=>`<button class="notice-row f" tabindex="-1" data-upcoming="${esc(x.item.id)}" data-k="upcoming:${esc(x.item.id)}"><span class="notice-art">${x.item.poster?`<img src="${esc(x.item.poster)}" alt="">`:ico('film')}</span><span class="notice-copy"><b>${esc(x.item.name)}</b><span>${esc(x.label)}</span></span></button>`).join('')+'</div>':'';
   const upcoming=tvPremieres().filter(x=>premiereDay(x.date)!==null&&premiereDay(x.date)>=premiereToday()).sort((a,b)=>premiereDay(a.date)-premiereDay(b.date));
   const premieres=upcoming.length?'<h3 class="notice-section">Ближайшие премьеры</h3><div class="notice-list">'+upcoming.map(x=>`<button class="notice-row f" tabindex="-1" data-premiere="${Number(x.id)}" data-k="premiere:${Number(x.id)}"><span class="notice-art">${x.poster?`<img src="${esc(TMI(x.poster,'w342'))}" alt="">`:ico('film')}</span><span class="notice-copy"><b>${esc(x.title)}</b><span>${esc(new Date(premiereDay(x.date)).toLocaleDateString('ru-RU',{day:'numeric',month:'long',year:'numeric'}))} · премьера по TMDB</span></span></button>`).join('')+'</div>':'';
-  const tvReminders=tvActiveReminders(),tvReminderRows=tvReminders.length?'<h3 class="notice-section">Напоминания о передачах</h3><div class="notice-list">'+tvReminders.map((x,i)=>`<button class="notice-row f" tabindex="-1" data-tv-reminder-remove="${i}" data-k="notice:tv-reminder:${i}"><span class="notice-art">${ico('live')}</span><span class="notice-copy"><b>${esc(x.title)}</b><span>${esc(x.channelName)} · ${esc(new Date(x.startsAt).toLocaleString('ru-RU',{day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'}))}</span><small>Отменить напоминание</small></span></button>`).join('')+'</div>':'';
-  const rows=n.items.map((x,i)=>`<button class="notice-row f" tabindex="-1" data-notice="${i}" data-k="notice:${esc(x.id)}"><span class="notice-art">${x.poster?`<img src="${esc(x.poster)}" alt="">`:ico('bell')}</span><span class="notice-copy"><b>${esc(x.title)}</b><span>${esc(x.text)}</span><small>${esc(new Date(x.at).toLocaleDateString('ru-RU'))}</small></span>${x.read?'':'<i class="notice-dot"></i>'}</button>`).join('');
+  const tvReminders=tvActiveReminders(),tvReminderRows=tvReminders.length?'<h3 class="notice-section">Напоминания о передачах</h3><div class="notice-list">'+tvReminders.map(x=>`<button class="notice-row f" tabindex="-1" data-tv-reminder-remove="${esc(x.id)}" data-k="notice:tv-reminder:${esc(x.id)}"><span class="notice-art">${ico('live')}</span><span class="notice-copy"><b>${esc(x.title)}</b><span>${esc(x.channelName)} · ${esc(new Date(x.startsAt).toLocaleString('ru-RU',{day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'}))}</span><small>Отменить напоминание</small></span></button>`).join('')+'</div>':'';
+  const rows=n.items.map(x=>`<button class="notice-row f" tabindex="-1" data-notice="${esc(x.id)}" data-k="notice:${esc(x.id)}"><span class="notice-art">${x.poster?`<img src="${esc(x.poster)}" alt="" loading="lazy">`:ico('bell')}</span><span class="notice-copy"><b>${esc(x.title)}</b><span>${esc(x.text)}</span><small>${esc(new Date(x.at).toLocaleDateString('ru-RU'))}</small></span>${x.read?'':'<i class="notice-dot" aria-label="Новое"></i>'}</button>`).join('');
   const failures=tvNoticeFailures.length?'<p class="sub">Не удалось проверить: '+tvNoticeFailures.map(x=>esc(x.title)+' ('+esc(x.source)+')').join(', ')+'. Попробуйте повторить проверку позже.</p>':'';
-  view.innerHTML=`<div class="page notice-page"><div class="notice-heading"><div><h2>Уведомления</h2><p class="sub">Новые серии и премьеры из вашей библиотеки</p></div><div class="notice-actions">${unread?'<button class="btn f" tabindex="-1" data-noticereadall="1" data-k="notice:readall">Прочитать все · '+unread+'</button>':''}<button class="btn f" tabindex="-1" data-premieresearch="1" data-k="premiere:search">Отслеживать фильм</button><button class="btn f" tabindex="-1" data-noticecheck="1" data-k="notice:check">${tvNoticeChecking?'Проверяем…':'Проверить сейчас'}</button></div></div>${failures}${airRows}${premieres}${tvReminderRows}${rows?'<h3 class="notice-section">Новые события</h3><div class="notice-list">'+rows+'</div>':upcoming.length||air.length||tvReminders.length?'':'<div class="notice-empty"><span>'+ico('bell')+'</span><h3>Пока новых уведомлений нет</h3><p>Здесь появятся новости о сериалах и премьерах из вашей библиотеки.</p></div>'}</div>`;
+  view.innerHTML=`<div class="page notice-page"><header class="tv-utility-header notice-heading"><h1>Уведомления</h1><div class="notice-actions">${unread?'<button class="btn f" tabindex="-1" data-noticereadall="1" data-k="notice:readall">Прочитать все · '+unread+'</button>':''}<button class="btn f" tabindex="-1" data-premieresearch="1" data-k="premiere:search">Отслеживать фильм</button><button class="btn f" tabindex="-1" data-noticecheck="1" data-k="notice:check" aria-busy="${tvNoticeChecking}">${tvNoticeChecking?'Проверяем…':'Обновить'}</button></div></header>${failures}${airRows}${premieres}${tvReminderRows}${rows?'<h3 class="notice-section">Лента</h3><div class="notice-list">'+rows+'</div>':upcoming.length||air.length||tvReminders.length?'':'<div class="notice-empty"><span>'+ico('bell')+'</span><h3>Нет уведомлений</h3><p>Здесь появятся новости о сериалах и премьерах из вашей библиотеки.</p></div>'}</div>`;
 };
-document.addEventListener('click',e=>{const remove=e.target.closest('[data-tv-reminder-remove]');if(remove){const item=tvActiveReminders()[Number(remove.dataset.tvReminderRemove)];if(item){sportRemoveReminder(item);show(route,{focus:'notice:check'});}return;}if(e.target.closest('[data-noticereadall]')){for(const n of tvNotices().items)n.read=true;save();updateNoticeBadge();show(route,{scroll:view.scrollTop,focus:'notice:check'});return;}const check=e.target.closest('[data-noticecheck]');if(check){tvCheckNotices(true);return;}if(e.target.closest('[data-premieresearch]')){go('premiereSearch');return;}const upcoming=e.target.closest('[data-upcoming]');if(upcoming){const id=upcoming.dataset.upcoming;go('details',{id:id.startsWith('ao:')?id:Number(id)});return;}const premiere=e.target.closest('[data-premiere]');if(premiere){go('premiere',{id:Number(premiere.dataset.premiere)});return;}const row=e.target.closest('[data-notice]');if(!row)return;const n=tvNotices().items[Number(row.dataset.notice)];if(!n)return;n.read=true;save();updateNoticeBadge();if(n.tvReminder)window.tvOpenReminder(n.tvReminder);else if(n.sportReminder)show({name:'sport',panel:'calendar',league:n.sportReminder.league,date:n.sportReminder.date});else if(n.premiereId)go('premiere',{id:Number(n.premiereId)});else if(n.routeId)go('details',{id:n.routeId});});
+document.addEventListener('click', e => {
+  const remove = e.target.closest('[data-tv-reminder-remove]');
+  if (remove) { tvRemoveProgrammeReminder(remove.dataset.tvReminderRemove); show(route,{scroll:view.scrollTop,focus:'notice:check'}); return; }
+  if (e.target.closest('[data-noticereadall]')) {
+    if (markTvNoticesRead()) show(route,{scroll:view.scrollTop,focus:'notice:check'});
+    return;
+  }
+  if (e.target.closest('[data-noticecheck]')) { tvCheckNotices(true); return; }
+  if (e.target.closest('[data-premieresearch]')) { go('premiereSearch'); return; }
+  const upcoming = e.target.closest('[data-upcoming]');
+  if (upcoming) { const id = upcoming.dataset.upcoming; go('details',{id:id.startsWith('ao:')?id:Number(id)}); return; }
+  const premiere = e.target.closest('[data-premiere]');
+  if (premiere) { go('premiere',{id:Number(premiere.dataset.premiere)}); return; }
+  const row = e.target.closest('[data-notice]');
+  if (!row) return;
+  const notice = tvNotices().items.find(item => item.id === row.dataset.notice);
+  if (!notice) return;
+  if (markTvNoticesRead(new Set([notice.id]))) row.querySelector('.notice-dot')?.remove();
+  if (notice.tvReminder) window.tvOpenReminder(notice.tvReminder);
+  else if (notice.premiereId) go('premiere',{id:Number(notice.premiereId)});
+  else if (notice.slug) go('details',{id:`ao:${notice.slug}`});
+  else if (notice.routeId) go('details',{id:notice.routeId});
+});
 let premiereSearchSeq=0,premiereDrafts=new Map();
 window.RENDER.premiereSearch = (_,token) => {
-  view.innerHTML='<div class="page notice-page"><div class="notice-heading"><div><h2>Отслеживать премьеру</h2><p class="sub">Найдите фильм по названию в TMDB</p></div></div><div class="notice-search"><input class="f" id="premiereQuery" data-k="premiere:q" tabindex="-1" placeholder="Название фильма" autocomplete="off" enterkeyhint="search"></div><div id="premiereResults" class="notice-list"><p class="sub">Нажмите OK, чтобы ввести название.</p></div></div>';
+  view.innerHTML=`<div class="page notice-page">${tvUtilityHeader('Отслеживать премьеру')}<div class="notice-search"><input class="f" id="premiereQuery" data-k="premiere:q" tabindex="-1" aria-label="Название фильма" placeholder="Название фильма" autocomplete="off" enterkeyhint="search"></div><div id="premiereResults" class="notice-list"></div></div>`;
   const input=$('#premiereQuery');let timer;
   const run=async()=>{const q=input.value.trim(),seq=++premiereSearchSeq;if(q.length<2)return;const box=$('#premiereResults');box.innerHTML='<div class="empty"><div class="spin"></div></div>';try{const j=await tmdb('/search/movie',{query:q});if(!alive(token)||seq!==premiereSearchSeq)return;const items=(j.results||[]).map(tmMovie).filter(x=>x.id>0&&x.title&&premiereDay(x.date)!==null&&premiereDay(x.date)>=premiereToday()).slice(0,20);for(const item of items)premiereDrafts.set(item.id,item);box.innerHTML=items.length?items.map(x=>`<button class="notice-row f" tabindex="-1" data-premiere="${x.id}" data-k="premiere:${x.id}"><span class="notice-art">${x.poster?`<img src="${esc(TMI(x.poster,'w342'))}" alt="">`:ico('film')}</span><span class="notice-copy"><b>${esc(x.title)}</b><span>${esc(new Date(premiereDay(x.date)).toLocaleDateString('ru-RU'))} · TMDB</span></span></button>`).join(''):'<p class="sub">Будущих премьер по этому названию не найдено.</p>';}catch{if(alive(token)&&seq===premiereSearchSeq)box.innerHTML='<p class="sub">Не удалось загрузить результаты. Попробуйте позже.</p>';}};
   input.oninput=()=>{clearTimeout(timer);timer=setTimeout(run,450);};input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();clearTimeout(timer);run().then(()=>{if(alive(token))$('#premiereResults .f')?.focus({preventScroll:true});});}};input.focus({preventScroll:true});

@@ -243,7 +243,7 @@ const lsRow = (id, title, lists, pre) => lists.length ? `<section class="sec" id
 
 async function renderLists(r, t) {
   const saved = savedLists();
-  view.innerHTML = `<div class="page tv-catalog-page tv-lists-page">${tvCatalogHeader('Подборки','Сохранённые списки, популярные темы и подборки сообщества.','ВАША БИБЛИОТЕКА')}<div class="search tv-lists-search"><input id="lq" class="f" tabindex="-1" data-k="lq" placeholder="Найти подборку (например: ужасы, Хэллоуин, лучшие фильмы)" autocomplete="off" enterkeyhint="search"></div><div class="chips filters tv-catalog-toolbar"><button class="chip f" tabindex="-1" data-ls-animeon="1" data-k="lists:animeon">Сообщество AnimeOn ›</button></div>
+  view.innerHTML = `<div class="page tv-catalog-page tv-lists-page">${tvUtilityHeader('Подборки')}<div class="search tv-lists-search"><input id="lq" class="f" tabindex="-1" data-k="lq" aria-label="Найти подборку" placeholder="Найти подборку" autocomplete="off" enterkeyhint="search"></div><div class="chips filters tv-catalog-toolbar"><button class="chip f" tabindex="-1" data-ls-animeon="1" data-k="lists:animeon">Сообщество AnimeOn <span aria-hidden="true">›</span></button></div>
     <div id="lres"></div><div id="ltop"><div id="lsSavedNow">${lsRow('lsSaved', 'Сохранённые', saved, 'sv')}</div><div id="lsPopular"><div class="empty" style="padding:50px"><div class="spin"></div></div></div></div></div>`;
   const q = $('#lq');
   // Не открываем системную клавиатуру при входе в каталог: поиск доступен стрелкой вверх.
@@ -291,12 +291,19 @@ async function renderList(r, t) {
   try { L = await getList(r.ref); } catch (e) { if (alive(t)) view.innerHTML = `<div class="empty"><b>Не получилось открыть подборку</b>${esc(LS_ERR[e.code] || 'Проверьте интернет и попробуйте ещё раз')}</div>`; return; }
   if (!alive(t)) return;
   const found = [], missing = [], total = L.films.length;
-  view.innerHTML = `<div class="page"><div class="lhead tv-collection-head"><div class="tv-collection-copy"><div class="person-kicker">ПОДБОРКА · ${esc(LS_SRC[srcOfList(L)] || '')}</div><h1 class="pname">${esc(L.title)}</h1>
-    <div class="meta">${L.author?`<span>от ${esc(L.author)}</span><span>·</span>`:''}<span>${L.count || total} ${plural(L.count || total, 'фильм', 'фильма', 'фильмов')}</span></div>
-    ${L.desc ? `<div class="tv-collection-description"><p class="ldesc">${esc(L.desc)}</p>${L.desc.length>140?'<button class="chip f tv-collection-more" tabindex="-1" data-collection-more="1" data-k="collection:more" aria-expanded="false">Читать полностью</button>':''}</div>` : ''}</div>
-    <div class="btns tv-collection-actions"><button class="btn f ${isListSaved(L.url) ? 'on' : ''}" tabindex="-1" data-lsave="${esc(L.url)}" data-k="lsave">${ico('heart')}<span>${isListSaved(L.url) ? 'В сохранённых' : 'Сохранить'}</span></button></div></div>
+  const saved = isListSaved(L.url), count = L.count || total;
+  const save = `<button class="btn f tv-nested-list-save${saved ? ' on' : ''}" tabindex="-1" data-lsave="${esc(L.url)}" data-k="lsave">${ico('heart')}<span>${saved ? 'В сохранённых' : 'Сохранить'}</span></button>`;
+  const meta = [LS_SRC[srcOfList(L)],L.author ? `от ${L.author}` : '',`${count} ${plural(count,'фильм','фильма','фильмов')}`].filter(Boolean).join(' · ');
+  view.innerHTML = `<div class="page tv-nested-list">${tvUtilityHeader(L.title,save)}<div class="tv-nested-list-info"><p>${esc(meta)}</p>
+    ${L.desc ? `<div class="tv-collection-description"><p class="ldesc">${esc(L.desc)}</p><button class="chip f tv-collection-more" tabindex="-1" data-collection-more="1" data-k="collection:more" aria-expanded="false" hidden>Читать полностью</button></div>` : ''}</div>
     <p class="lprog" id="lprog"></p><div class="grid" id="lgrid"></div><div id="lMissing"></div></div>`;
   window.__ls = { L };
+  const description = $('.tv-nested-list .ldesc'), expand = $('.tv-nested-list [data-collection-more]');
+  if (description && expand) {
+    const measure = () => { if (alive(t) && !description.closest('.tv-collection-description').classList.contains('open')) expand.hidden = description.scrollHeight <= description.clientHeight + 1; };
+    measure();
+    document.fonts?.ready.then(measure);
+  }
   const grid = $('#lgrid'), prog = $('#lprog');
   const paint = (done) => { prog.textContent = done >= total ? `В Luma есть ${found.length} из ${total}` : `Ищем в Luma… проверено ${done} из ${total}, нашли ${found.length}`; };
   paint(0); focusFirst();

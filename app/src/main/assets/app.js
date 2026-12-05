@@ -1282,13 +1282,53 @@ function tmFind(d) {
   const ck = d.id; if (tmFindCache.has(ck)) return tmFindCache.get(ck);
   const p = tmFindRaw(d); tmFindCache.set(ck, p); p.catch(() => tmFindCache.delete(ck)); return p;
 }
+function tvAnimeSeasonMatch(anime, record) {
+  const number = Number(/\[(?:ТВ|TV)[-\s]*(\d+)\]/i.exec(anime.title || '')?.[1]) || 0;
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(anime.airedAt) ? anime.airedAt : '';
+  if (!date) return null;
+  const seasons = (record.seasons || []).filter(season => season.season_number > 0 &&
+    (!number || season.season_number === number) && season.air_date === date);
+  return seasons.length === 1 ? seasons[0] : null;
+}
+async function tvAnimeTmdbArt(d, record, kind) {
+  const anime = d._ao, art = tmdbArt(record,kind,'');
+  if (!anime) return art;
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(anime.airedAt) ? anime.airedAt : '';
+  const season = kind === 'tv' ? tvAnimeSeasonMatch(anime,record) : null;
+  const premiere = kind === 'tv' ? record.first_air_date : record.release_date;
+  const sameImdb = !!anime.imdbId && anime.imdbId === art.imdb;
+  const laterSeason = season?.season_number > 1;
+  if (date && !(season || premiere === date || (sameImdb && !premiere))) return null;
+  if (anime.imdbId && art.imdb && !sameImdb && !laterSeason) return null;
+  if (!laterSeason) return art;
+
+  // For a later season use its own episode stills instead of series-wide art.
+  const data = await tmdb('/tv/' + record.id + '/season/' + season.season_number).catch(() => null);
+  const exact = data?.id === season.id && data?.air_date === season.air_date;
+  const stills = exact ? [...new Set((data.episodes || []).map(ep => ep.still_path).filter(Boolean))].slice(0, 14) : [];
+  return { ...art, imdb:anime.imdbId || '', backdrop:stills[0] || '', shots:stills };
+}
 async function tmFindRaw(d) {
   if (d._tmdb) return tmdbArt(d._tmdb, d.kind, d.info?.description || '');
   const kind = TV_TYPES.includes(Number(d.type)) ? 'tv' : 'movie';
   let found = null;const anime=[6,7].includes(Number(d.type));
+  const detail = id => tmdb('/' + kind + '/' + id, { append_to_response:'images,recommendations,external_ids', include_image_language:anime?'ru,en,ja,null':'ru,en,null' });
+  if (anime && d._ao?.imdbId) {
+    try {
+      const result = await tmdb('/find/' + d._ao.imdbId, { external_source:'imdb_id' });
+      const matches = (result[kind + '_results'] || []).filter(item => !item.adult && item.genre_ids?.includes(16));
+      if (matches.length === 1) {
+        const record = await detail(matches[0].id);
+        if (record.id === matches[0].id) {
+          const artwork = await tvAnimeTmdbArt(d,record,kind);
+          if (artwork) return artwork;
+        }
+      }
+    } catch {}
+  }
   const clean=x=>anime?String(x||'').replace(/\s*\[(?:ТВ|TV)[-\s]*\d+[^\]]*\]/gi,'').replace(/(\((?:19|20)\d{2}\))\s+\d+\s*$/,'$1').replace(/\s+(?:(?:season|сезон)\s*\d+(?:\s*(?:part|часть)\s*\d+)?|\d+(?:st|nd|rd|th)\s+season)\s*$/i,'').replace(/\s*\((?:19|20)\d{2}\)\s*$/g,'').trim():String(x||'').trim();
   const aliases=[...(d._ao?.aliases||[]),...(d._ao?.franchise?.nodes||[]).filter(x=>String(x.id)===String(d._ao.franchise.currentId)).map(x=>x.name)];
-  const names=[d.origin_name,d.name,...aliases].map(clean).filter(Boolean);
+  const names=[d._ao?.title,d.origin_name,d.name,...aliases].map(clean).filter(Boolean);
   for (const q of [...new Set(names)]) {
     const p = { query: q };
     if (d.year) p[kind === 'tv' ? 'first_air_date_year' : 'year'] = d.year;
@@ -1299,7 +1339,8 @@ async function tmFindRaw(d) {
     if (found) break;
   }
   if (!found) return null;
-  const x = await tmdb('/' + kind + '/' + found.id, { append_to_response: 'images,recommendations,external_ids', include_image_language: anime ? 'ru,en,ja,null' : 'ru,en,null' });
+  const x = await detail(found.id);
+  if (anime && d._ao) return tvAnimeTmdbArt(d,x,kind);
   const safeOverview=!anime&&Number(d.year)&&Math.abs(Number(d.year)-Number(String(x.first_air_date||x.release_date||'').slice(0,4)))<=1&&names.some(n=>nrm(n)&&[x.name,x.original_name,x.title,x.original_title].some(v=>nrm(v)===nrm(n)))?String(x.overview||'').trim():'';
   return tmdbArt(x,kind,safeOverview);
 }

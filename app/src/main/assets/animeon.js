@@ -116,6 +116,8 @@ function initAnimeon({ ipcMain, getStore, saveStore }) {
       rating: Number(c.rating) || Number(md.shikimori_rating) || 0,
       kpRating: Number(md.kinopoisk_rating) || 0,
       imdbRating: Number(md.imdb_rating) || 0,
+      imdbId: /^tt\d{5,12}$/.test(String(c.imdb_id || '')) ? c.imdb_id : '',
+      airedAt: String(c.aired_at || md.aired_at || '').slice(0, 10),
       shikimori: String(c.shikimori_id || ''),
       animeId: String(c.id || ''),
       kp: String(c.kinopoisk_id || ''),

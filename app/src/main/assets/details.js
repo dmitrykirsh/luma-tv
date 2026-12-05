@@ -287,6 +287,25 @@ function tvHasContinuity(record, kind) {
     (kind === 'tv' && record.seasons?.filter(season=>season.season_number > 0).length > 1));
 }
 
+const tvAnimeTitle = d => !!d._ao || [6,7].includes(Number(d.type));
+const tvDetailsGenres = genres => [...new Set(Array.isArray(genres) ? genres.filter(genre => typeof genre === 'string' && genre.trim()).map(genre => genre.trim()) : [])]
+  .map(genre => `<button class="chip genre f" tabindex="-1" data-genre="${esc(genre)}" data-k="g:${esc(genre)}">${esc(genre)}</button>`).join('');
+
+function tvDetailsAnime(state) {
+  if (!state.animeDetails) {
+    state.animeDetails = tvAnimeOnTitle(state.d);
+    state.animeDetails.then(detail => {
+      if (!detail || DX !== state || !alive(state.token)) return;
+      const host = $('#dGenres');
+      if (host) {
+        host.innerHTML = tvDetailsGenres(detail.genres);
+        host.classList.toggle('hidden',!host.innerHTML);
+      }
+    },() => { state.animeDetails = null; });
+  }
+  return state.animeDetails;
+}
+
 async function renderDetails2(r, t) {
   view.innerHTML = '<div class="empty"><div class="spin"></div></div>';
   const d = await info(r.id);
@@ -306,10 +325,12 @@ async function renderDetails2(r, t) {
   DX = { d, inf, T: null, trailers: null, shots: [], recs: null, tab: '', token: t };
   const watch = rsm || (serial && last) ? 'Продолжить' + (d._vk?' · VK Видео':d._rutube?' · Rutube':d._aoSource==='reserve' ? ' · резерв' : '') + (serial ? (d._ao&&seasons.length===1?` · серия ${e0}`:` · С${s0} Э${e0}`) : '') + (rsm ? ' · ' + fmtTime(rsm.t) : '') : 'Смотреть';
   const people = d.people || {};
+  const genres = tvDetailsGenres(tvAnimeTitle(d) ? d._ao?.genres : inf.genre);
   const tabs = [['about', [6,7].includes(Number(d.type)) ? 'Об аниме' : Number(d.type)===4 ? 'О шоу' : [3,5].includes(Number(d.type)) || serial ? 'О сериале' : 'О фильме']];
   if (serial) tabs.push(['eps', 'Серии']);
-  if (d._ao?.franchise?.nodes?.length > 1) tabs.push(['franchise', 'Порядок франшизы']);
-  if (!d._ao && tvHasContinuity(d._tmdb,d.kind)) tabs.push(['filmSeries','Порядок франшизы']);
+  if (tvAnimeTitle(d)) {
+    if (!d._ao || d._ao.franchise?.nodes?.length > 1) tabs.push(['franchise','Порядок франшизы']);
+  } else if (tvHasContinuity(d._tmdb,d.kind)) tabs.push(['filmSeries','Порядок франшизы']);
   if (d._ao?.shikimori) tabs.push(['characters','Персонажи']);
   tabs.push(['trailers', 'Трейлеры']);
   if ((people.actors || []).length || (people.directors || []).length) tabs.push(['cast', 'Актёры']);
@@ -321,7 +342,7 @@ async function renderDetails2(r, t) {
       ${(inf.country || []).slice(0, 2).map((c) => `<span class="c">${esc(c)}</span>`).join('')}${d.quality ? `<span class="c">${esc(d.quality)}</span>` : ''}</div>
     ${d._ao?.nextEpisodeAt && Date.parse(d._ao.nextEpisodeAt)>Date.now() ? '<div class="ao-air" id="aoAir"><b>Следующая серия</b><span></span></div>' : ''}
     ${serial&&!d._ao&&![6,7].includes(Number(d.type))?'<div id="dSeriesAir"></div>':''}
-    <div class="genres">${(inf.genre || []).map((g) => `<button class="chip genre f" tabindex="-1" data-genre="${esc(g)}" data-k="g:${esc(g)}">${esc(g)}</button>`).join('')}</div>
+    <div class="genres${genres ? '' : ' hidden'}" id="dGenres">${genres}</div>
     <div class="rates" id="dRates">${kp ? rateChip('kp', rateCls(kp), kp.toFixed(1), 'Кинопоиск') : ''}${im ? rateChip('imdb', rateCls(im), im.toFixed(1), 'IMDb') : ''}${sh ? rateChip('shikimori', rateCls(sh), sh.toFixed(1), 'Shikimori') : ''}</div>
     <div class="btns"><button class="btn primary mini f" tabindex="-1" data-act="watch" data-k="watch">${ico('play')}<span class="lbl">${esc(watch)}</span></button>
       ${rsm ? `<button class="btn mini f" tabindex="-1" data-act="start" data-k="start">${ico('restart')}<span class="lbl">С начала</span></button>` : ''}
@@ -336,6 +357,7 @@ async function renderDetails2(r, t) {
     <div class="dtabs" id="dTabs">${tabs.map(([k, l]) => `<button class="chip f" tabindex="-1" data-dtab="${k}" data-k="tab:${k}" aria-pressed="false">${l}</button>`).join('')}</div>
     <div id="dPanel" class="dpanel"></div></div>`;
   ($('[data-act=watch]') || $('.btns .f'))?.focus({ preventScroll: true });
+  if (tvAnimeTitle(d) && !d._ao) tvDetailsAnime(DX);
   if($('#aoAir')) { const target=Date.parse(d._ao.nextEpisodeAt), tick=()=>{const el=$('#aoAir span');if(!alive(t)||!el){clearInterval(timer);return;}const n=Math.max(0,Math.ceil((target-Date.now())/1000));if(!n){el.textContent='Время выхода наступило';clearInterval(timer);return;}const days=Math.floor(n/86400),hours=Math.floor(n/3600)%24,mins=Math.floor(n/60)%60,secs=n%60;el.textContent=days+' д · '+String(hours).padStart(2,'0')+' ч · '+String(mins).padStart(2,'0')+' мин · '+String(secs).padStart(2,'0')+' сек';};const timer=setInterval(tick,1000);tick();}
   if($('#dSeriesAir')&&typeof tvSeriesSchedule==='function'){
     tvSeriesSchedule(d).then(next=>{if(!alive(t)||!DX||DX.token!==t||!next||next.none)return;const day=premiereDay(next.date),slot=$('#dSeriesAir');if(!slot||day===null||day<premiereToday())return;
@@ -352,7 +374,8 @@ async function renderDetails2(r, t) {
     }).catch(() => {});
   }
   if(r.detailTab==='more'&&!d._ao){await enhancement;if(!alive(t)||!DX||DX.token!==t)return;}
-  const tabLoad=selectTab(tabs.some(([key])=>key===r.detailTab) ? r.detailTab : serial && last?.season ? 'eps' : 'about');
+  const requestedTab = tvAnimeTitle(d) && r.detailTab === 'filmSeries' ? 'franchise' : r.detailTab;
+  const tabLoad=selectTab(tabs.some(([key])=>key===requestedTab) ? requestedTab : serial && last?.season ? 'eps' : 'about');
   if (r.autoplay) {
     delete r.autoplay;
     const button = $('[data-act=watch]');
@@ -381,10 +404,22 @@ const PANELS = {
       p.innerHTML=DX.characters.length?'<div class="tv-detail-section"><span class="person-kicker">SHIKIMORI</span><h2>Персонажи</h2><small>'+DX.characters.length+' '+plural(DX.characters.length,'персонаж','персонажа','персонажей')+'</small></div><div class="tv-character-grid">'+DX.characters.map((x,i)=>`<button class="tv-character f" tabindex="-1" data-character="${i}" data-k="character:${i}"><span class="tv-character-art">${x.image?`<img loading="lazy" src="${esc(tvPx(x.image))}" alt="">`:''}</span><b>${esc(x.name||'Персонаж')}</b><small>${esc(x.role)}</small></button>`).join('')+'</div>':'<div class="empty">Персонажей пока нет</div>';
     }catch{if(DX&&DX.token===token&&DX.tab==='characters')p.innerHTML='<div class="empty">Не удалось загрузить персонажей Shikimori. Попробуйте позже.</div>';}
   },
-  franchise(p) {
-    const f=DX.d._ao?.franchise;
+  async franchise(p) {
+    const state = DX;
+    let f = state.d._ao?.franchise;
+    if (!state.d._ao) {
+      p.innerHTML = '<div class="empty"><div class="spin"></div></div>';
+      const inPanel = () => DX === state && alive(state.token) && state.tab === 'franchise';
+      try {
+        f = (await tvDetailsAnime(state))?.franchise;
+      } catch {
+        if (inPanel()) p.innerHTML = '<div class="empty"><b>Не удалось загрузить франшизу AnimeOn</b><button class="btn f" tabindex="-1" data-anime-franchise-retry="1" data-k="franchise:anime-retry">Повторить</button></div>';
+        return;
+      }
+      if (!inPanel()) return;
+    }
     const nodes=(f?.nodes||[]).filter(x=>x.id!=null).slice().sort((a,b)=>(Number(a.date)||Infinity)-(Number(b.date)||Infinity)||(Number(a.year)||Infinity)-(Number(b.year)||Infinity));
-    if(!nodes.length){p.innerHTML='<div class="empty">Связанные части не найдены</div>';return;}
+    if(nodes.length < 2){p.innerHTML='<div class="empty">В AnimeOn нет связанных частей</div>';return;}
     const byId=new Map(nodes.map(x=>[String(x.id),x])), edges=new Map(nodes.map(x=>[String(x.id),new Set()]));
     for(const link of f.links||[]){let from=String(link.sourceId),to=String(link.targetId);if(link.relation==='prequel')[from,to]=[to,from];else if(link.relation!=='sequel')continue;if(byId.has(from)&&byId.has(to))edges.get(from).add(to);}
     const connected=new Set([String(f.currentId)]);let changed=true;
@@ -395,7 +430,12 @@ const PANELS = {
     const progress=x=>{if(!x.slug)return {total:0,count:0,started:false,finished:false};const id='ao:'+x.slug,total=Math.max(0,Math.floor(Number(x.eps)||0));const linked=(S.history||[]).filter(h=>h.aoSlug===x.slug||String(h.id)===id);const entries=[done[id+':1'],...linked.filter(h=>h.id!=null&&h.season).map(h=>done[h.id+':'+h.season])];const count=new Set(entries.flatMap(a=>Array.isArray(a)?a:[]).map(Number).filter(n=>Number.isInteger(n)&&n>0&&(!total||n<=total))).size;return {total,count,started:linked.length>0,finished:total>0&&count>=total};};
     const label=x=>{const v=progress(x);return v.finished?'Все доступные серии просмотрены · '+v.count+' из '+v.total:v.count?(v.total?'Досмотрено серий: '+v.count+' из '+v.total:'Досмотрено серий: '+v.count):v.started?'Начато':'';};
     const trackable=nodes.filter(x=>x.inBase&&x.slug&&Number(x.eps)>0),finished=trackable.filter(x=>progress(x).finished).length;
-    const cards=items=>items.map(x=>x.inBase&&x.slug?cardHTML({id:'ao:'+x.slug,type:/^(movie|music)$/i.test(x.kind)?6:7,name:x.name,poster:x.poster,year:x.year},'franchise:'+x.id,{sub:[String(x.id)===String(f.currentId)?'Вы здесь':'',label(x)].filter(Boolean).join(' · ')}):`<div class="card franchise-unavailable"><div class="poster">${x.poster?`<img loading="lazy" src="${esc(x.poster)}" alt="">`:''}<div class="ph">Нет на AnimeOn</div></div><div class="t">${esc(x.name||'Без названия')}</div><div class="s">${x.year?esc(x.year)+' · ':''}Нет на AnimeOn</div></div>`).join('');
+    const kinds = {tv:'ТВ-сериал',movie:'Фильм',ova:'OVA',ona:'ONA',special:'Спецвыпуск',tv_special:'Спецвыпуск',music:'Клип'};
+    const cards = items => items.map(x => {
+      const meta = [x.year,kinds[x.kind],String(x.id) === String(f.currentId) ? 'Вы здесь' : ''];
+      if (x.inBase && x.slug) return cardHTML({id:'ao:'+x.slug,type:/^(movie|music)$/i.test(x.kind)?6:7,name:x.name,poster:x.poster,year:x.year},'franchise:'+x.id,{sub:[...meta,label(x)].filter(Boolean).join(' · ')});
+      return `<div class="card franchise-unavailable"><div class="poster">${x.poster?`<img loading="lazy" src="${esc(x.poster)}" alt="">`:''}<div class="ph">Нет на AnimeOn</div></div><div class="t">${esc(x.name||'Без названия')}</div><div class="s">${esc([...meta,'Нет на AnimeOn'].filter(Boolean).join(' · '))}</div></div>`;
+    }).join('');
     p.innerHTML=`<h3 class="ph3">Франшиза</h3><p class="sub">${nodes.length} ${plural(nodes.length,'тайтл','тайтла','тайтлов')} · AnimeOn${trackable.length?' · все доступные серии просмотрены: '+finished+' из '+trackable.length+' частей':''}</p>`+(primary.length?'<h3 class="ph3">Связанные продолжения</h3><div class="track">'+cards(primary)+'</div>':'')+(side.length?'<h3 class="ph3">Другие части франшизы</h3><div class="track">'+cards(side)+'</div>':'')+'<p class="sub">Порядок продолжений основан на связях AnimeOn. Прогресс учитывает досмотренные доступные серии; другие части могут быть ответвлениями.</p>';hookImages(p);
   },
   about(p) {
@@ -511,7 +551,7 @@ async function detailsEnhance(d, t) {
   if (!T) { DX.recsP = Promise.resolve(null); return; }
   if(T.imdb&&(!T.logo||!T.backdrop)){const art=await (T._cinemetaPromise ||= cinemetaArt(T.imdb,T.kind));if (!DX || DX.token !== t || !alive(t)) return;T.cinemetaLogo=art?.logo||'';T.cinemetaBackdrop=art?.background||'';}
   DX.T = T; DX.shots = T.shots || [];
-  if (!d._ao && tvHasContinuity(T.record,T.kind) && !$('[data-dtab=filmSeries]')) {
+  if (!tvAnimeTitle(d) && tvHasContinuity(T.record,T.kind) && !$('[data-dtab=filmSeries]')) {
     $('#dTabs [data-dtab=trailers]')?.insertAdjacentHTML('beforebegin','<button class="chip f" tabindex="-1" data-dtab="filmSeries" data-k="tab:filmSeries" aria-pressed="false">Порядок франшизы</button>');
     if (route.detailTab === 'filmSeries') selectTab('filmSeries');
   }
@@ -547,6 +587,7 @@ document.addEventListener('click', (e) => {
     return;
   }
   if (el.dataset.franchiseRetry) { DX.tab = ''; selectTab('filmSeries'); return; }
+  if (el.dataset.animeFranchiseRetry) { $('[data-dtab=franchise]')?.focus({preventScroll:true}); DX.tab = ''; selectTab('franchise'); return; }
   if(el.dataset.moreRetry){$('[data-dtab="more"]')?.focus({preventScroll:true});DX.tab='';selectTab('more');return;}
   if (el.dataset.dtab) { selectTab(el.dataset.dtab); return; }
   if (el.dataset.character !== undefined && DX.tab==='characters') { openTvCharacter(Number(el.dataset.character)); return; }

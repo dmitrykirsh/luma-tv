@@ -3,6 +3,7 @@ package ws.luma.tv
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.net.wifi.WifiManager
 import android.os.Bundle
@@ -28,6 +29,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.NetworkInterface
 import java.net.URL
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Luma TV: тонкая оболочка вокруг веб-интерфейса из assets. Интерфейс отдаётся с адреса https://liftw.ws/,
@@ -50,22 +52,39 @@ class MainActivity : Activity() {
     private val animeOn by lazy { AnimeOnAuth(this) }
     private lateinit var torrent: Torrent
     private var syncSrv: ImportServer? = null
-    private var pendingLink = ""   // «id,play» из luma://open, пока страница не загрузилась
+    private val pendingLink = AtomicReference("")
+    private val nativeMediaId = Regex("[0-9]{1,11}")
+    private val tmdbMediaId = Regex("tmdb:(?:(?:movie|tv):)?([1-9][0-9]{0,15})")
+    private val animeMediaId = Regex("ao:[A-Za-z0-9][A-Za-z0-9_-]{0,179}")
+    private val sourceMediaId = Regex("vk:-?[1-9][0-9]{0,18}_[1-9][0-9]{0,18}|rutube:[A-Fa-f0-9]{32}")
 
-    /** luma://open?id=123&play=1 -> "o:123,1"; luma://tv?id=<канал> -> "t:<канал>". Номер фильма только цифры, чтобы в страницу не попало ничего лишнего. */
-    private fun linkOf(i: android.content.Intent?): String {
-        val u = i?.data ?: return ""
-        if (u.scheme != "luma") return ""
-        if (u.host == "tv") return (u.getQueryParameter("id")?.takeIf { it.isNotEmpty() && it.length < 200 }?.let { "t:$it" }) ?: ""
-        val id = u.getQueryParameter("id")?.takeIf { it.isNotEmpty() && it.length < 12 && it.all(Char::isDigit) } ?: return ""
-        return "o:" + id + "," + (if (u.getQueryParameter("play") == "1") "1" else "0")
+    private fun linkOf(intent: Intent?): String? {
+        val uri = intent?.data ?: return null
+        if (uri.scheme != "luma" || !uri.isHierarchical) return null
+        val target = uri.host ?: return null
+        val id = uri.getQueryParameter("id") ?: return null
+        val play = target == "open" && uri.getQueryParameter("play") == "1"
+        val valid = when (target) {
+            "open" -> launcherMediaId(id) || (play && sourceMediaId.matches(id))
+            "tv" -> id.isNotEmpty() && id.length < 200
+            else -> false
+        }
+        if (!valid) return null
+        return JSONObject().put("target", target).put("id", id).put("play", play).toString()
     }
 
-    override fun onNewIntent(intent: android.content.Intent) {
+    private fun launcherMediaId(id: String): Boolean {
+        if (nativeMediaId.matches(id)) return id.toLong() > 0
+        if (animeMediaId.matches(id)) return true
+        val tmdbId = tmdbMediaId.matchEntire(id)?.groupValues?.get(1)?.toLongOrNull()
+        return tmdbId != null && tmdbId <= 9_007_199_254_740_991L
+    }
+
+    override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        val l = linkOf(intent); if (l.isEmpty()) return
-        if (l.startsWith("t:")) js("window.lumaOpenTv && window.lumaOpenTv(" + JSONObject.quote(l.substring(2)) + ")")
-        else { val (id, p) = l.substring(2).split(','); js("window.lumaOpen && window.lumaOpen($id,${p == "1"})") }
+        val link = linkOf(intent) ?: return
+        pendingLink.set(link)
+        if (::web.isInitialized) js("window.lumaTakeLauncherLink?.()")
     }
 
     private val loader by lazy {
@@ -77,7 +96,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         net = NetProxy(this)
-        pendingLink = linkOf(intent)
+        pendingLink.set(linkOf(intent).orEmpty())
         embedCss = try { assets.open("embed-theme.css").bufferedReader().readText() } catch (_: Exception) { "" }
         // страница плеера не видит наши шрифты: Inter (400 и 600, кириллица и латиница) вшиваем в её стили
         embedCss = try {
@@ -322,7 +341,7 @@ class MainActivity : Activity() {
                 catch (_: Exception) { try { startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, u).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {} }
             }
         }
-        @JavascriptInterface fun takeLink(): String { val l = pendingLink; pendingLink = ""; return l }
+        @JavascriptInterface fun takeLink(): String = pendingLink.getAndSet("")
 
         /** Скачивает APK обновления и открывает установщик Android. Состояние уходит в window.lumaUpdateState. */
         @JavascriptInterface fun installUpdate(url: String) {

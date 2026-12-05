@@ -11,30 +11,60 @@ function ageText(b, d) {
   return `${born.toLocaleDateString('ru', { day: 'numeric', month: 'long', year: 'numeric' })}${d ? '' : ' · ' + y + ' ' + plural(y, 'год', 'года', 'лет')}`;
 }
 const PN_NOISE = (x) => (x.genre_ids || []).some((g) => [10767, 10763, 10764].includes(g)) || /self|himself|herself|archive|uncredited/i.test(x.character || '');
-const pnUniq = (arr) => { const m = new Map(); for (const x of arr) { const k = x.media_type + ':' + x.id; if (!m.has(k)) m.set(k, x); } return [...m.values()]; };
+const pnUniq = (arr) => {
+  const credits = new Map();
+  for (const credit of arr) {
+    const kind = credit.media_type, id = Number(credit.id);
+    const key = kind + ':' + id;
+    if (Number.isSafeInteger(id) && id > 0 && ['tv','movie'].includes(kind) && !credit.adult &&
+        (credit.title || credit.name || credit.original_title || credit.original_name) && !credits.has(key)) credits.set(key,credit);
+  }
+  return [...credits.values()];
+};
 const pnByPop = (arr) => arr.sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
+const PN_KINDS = [['all','Все работы'],['film','Фильмы'],['tv','Сериалы']];
+const PN_SORTS = [['popular','По популярности'],['new','Сначала новые'],['old','Сначала ранние']];
+
+function pnWorks(credits, kind, sort) {
+  const list = credits.filter(credit => kind === 'all' || credit.media_type === (kind === 'tv' ? 'tv' : 'movie'));
+  if (sort === 'popular') return list;
+  return list.sort((a,b) => {
+    const first = a.release_date || a.first_air_date || '', second = b.release_date || b.first_air_date || '';
+    return Number(!first) - Number(!second) || (sort === 'new' ? second.localeCompare(first) : first.localeCompare(second));
+  });
+}
 
 async function personGet({ lift, tmdb: tid }) {
   let meta = null, tmdbId = Number(tid) || 0;
   if (lift) {
     const p = await api('/person/' + encodeURIComponent(lift), 3600000);
     if (!p || !p.id) throw new Error('NOT_FOUND');
-    meta = { name: p.name, photo: p.photo_url || p.profile_url || '', photoTmdb: '', bio: p.biography || '', birthday: p.birthday || '', deathday: p.deathday || '', place: p.place_of_birth || '', roles: p.roles || [], counts: p.filmography && p.filmography.status === 'ready' ? { actor: p.filmography.actor || 0, director: p.filmography.director || 0 } : null };
-    tmdbId = Number(p.external_ids && p.external_ids.tmdb) || 0;
+    meta = { name: p.name, photo: p.photo_url || p.profile_url || '', photoTmdb: '', bio: p.biography || '', birthday: p.birthday || '', deathday: p.deathday || '', place: p.place_of_birth || '', roles: p.roles || [], counts: p.filmography?.status === 'ready' ? { actor: Number(p.filmography.actor) || 0, director: Number(p.filmography.director) || 0 } : null };
+    tmdbId = Number(p.external_ids?.tmdb) || tmdbId;
+    if (!tmdbId && tmHas() && nrm(meta.name)) {
+      const matches = (await tmdb('/search/person',{query:meta.name}).catch(() => null))?.results || [];
+      const exact = matches.filter(item => Number.isSafeInteger(Number(item.id)) && Number(item.id) > 0 && nrm(item.name) === nrm(meta.name));
+      if (exact.length === 1) tmdbId = Number(exact[0].id);
+    }
   }
   let credits = null;
   if (tmHas() && tmdbId) {
-    const d = await tmdb('/person/' + tmdbId, { append_to_response: 'combined_credits' }).catch(error => { if (!meta) throw error; return null; });
+    const d = await tmdb('/person/' + tmdbId, { append_to_response: 'combined_credits,translations' }).catch(error => { if (!meta) throw error; return null; });
     if (d) {
       if (!meta) meta = { name: d.name, photo: '', photoTmdb: '', bio: '', birthday: d.birthday || '', deathday: d.deathday || '', place: d.place_of_birth || '', roles: [d.known_for_department], counts: null };
       if (!meta.photo) meta.photoTmdb = d.profile_path || '';
+      meta.birthday ||= d.birthday || '';
+      meta.deathday ||= d.deathday || '';
+      meta.place ||= d.place_of_birth || '';
       meta.bio ||= d.biography || '';
       const cc = d.combined_credits || {};
       credits = {
-        actor: pnByPop(pnUniq((cc.cast || []).filter((x) => !PN_NOISE(x)))).slice(0, 160),
-        director: pnByPop(pnUniq((cc.crew || []).filter((x) => x.job === 'Director'))).slice(0, 80)
+        actor: pnByPop(pnUniq((cc.cast || []).filter((x) => !PN_NOISE(x)))),
+        director: pnByPop(pnUniq((cc.crew || []).filter((x) => x.job === 'Director')))
       };
-      if (!meta.bio) {
+      const translations = d.translations?.translations || [];
+      if (!meta.bio.trim()) meta.bio = ['ru','en'].map(lang => translations.find(x => x.iso_639_1 === lang && x.data?.biography?.trim())?.data.biography).find(Boolean) || '';
+      if (!meta.bio.trim()) {
         const english = await tmdb('/person/' + tmdbId,{language:'en-US'}).catch(() => null);
         meta.bio = english?.biography || '';
       }
@@ -46,50 +76,93 @@ async function personGet({ lift, tmdb: tid }) {
 
 async function renderPerson(r, t) {
   view.innerHTML = '<div class="empty"><div class="spin"></div></div>';
-  let res;
-  res = await personGet({ lift: r.lift, tmdb: r.tmdb });
+  const {person:p,credits} = await personGet({lift:r.lift,tmdb:r.tmdb});
   if (!alive(t)) return;
-  const p = res.person, credits = res.credits;
-  const photo = p.photo || (p.photoTmdb ? TMI(p.photoTmdb, 'w342') : '');
-  const roles = [...new Set((p.roles || []).map((x) => ROLE_RU[String(x).toLowerCase()]).filter(Boolean))];
-  const modes = [];
-  if (credits) { if (credits.actor.length) modes.push(['actor', 'Фильмография']); if (credits.director.length) modes.push(['director', 'Режиссёр']); }
+  const photo = p.photo || (p.photoTmdb ? TMI(p.photoTmdb,'w342') : '');
+  const modes = [['actor','Актёрские работы'],['director','Режиссура']].filter(([key]) => credits?.[key].length);
+  const works = pnUniq([...(credits?.actor || []),...(credits?.director || [])]);
+  const covers = works.filter(credit => credit.backdrop_path);
+  const featured = covers.find(credit => credit.media_type==='movie') || covers[0];
+  const roles = [...new Set([...(p.roles || []),...modes.map(([key]) => key)].map(role => ROLE_RU[String(role).toLowerCase()]).filter(Boolean))];
+  const count = works.length;
+  const cachedCredits = !credits && p.counts && (p.counts.actor || p.counts.director)
+    ? `<p>${p.counts.actor} ${plural(p.counts.actor,'роль','роли','ролей')} · ${p.counts.director} ${plural(p.counts.director,'режиссёрская работа','режиссёрские работы','режиссёрских работ')}</p>` : '';
+  const facts = [['Дата рождения',ageText(p.birthday,p.deathday)],['Место рождения',p.place],['Фильмография',count ? `${count} ${plural(count,'работа','работы','работ')}` : '']].filter(([,value]) => value);
   const bio = (p.bio || '').trim();
-  view.innerHTML = `<div class="page person-page"><div class="phead"><div class="pphoto">${photo ? `<img src="${esc(photo)}" alt="">` : `<span>${esc((p.name || '?')[0])}</span>`}</div>
-    <div class="pinfo"><div class="person-kicker">${esc(roles.join(' · ') || 'Персона')}</div><h1 class="pname">${esc(p.name)}</h1>
-    <div class="meta">${p.birthday ? `<span>${esc(ageText(p.birthday, p.deathday))}</span>` : ''}${p.place ? `<span>•</span><span>${esc(p.place)}</span>` : ''}</div>
-    ${bio ? `<div class="blk f pbio${r.bioOpen ? ' open' : ''}" role="button" aria-expanded="${!!r.bioOpen}" aria-label="Биография: раскрыть или свернуть" tabindex="-1" data-k="bio" data-act="bio"><span class="pbio-text">${esc(bio)}</span></div>` : ''}</div></div><div id="pBody"></div></div>`;
-  const body = $('#pBody');
-  if (!credits) {
-    const cnt = p.counts ? `<p style="margin-top:8px;color:var(--muted)">В базе: ${p.counts.actor} ${plural(p.counts.actor, 'роль', 'роли', 'ролей')} и ${p.counts.director} ${plural(p.counts.director, 'режиссёрская работа', 'режиссёрские работы', 'режиссёрских работ')}.</p>` : '';
-    body.innerHTML = `<div class="empty" style="text-align:left;padding:30px 48px"><b>Фильмография пока недоступна</b>${cnt}<button class="btn f" tabindex="-1" data-person-retry="1" data-k="person:retry">Повторить</button></div>`;
-    focusFirst(); return;
-  }
-  let mode = modes.some(([k]) => k === r.personMode) ? r.personMode : modes[0]?.[0] || 'actor';
-  let kind = r.personKind || 'all';
-  body.innerHTML = `<div class="person-section-head"><div><span class="person-kicker">РАБОТЫ</span><h2>Фильмография</h2></div></div><div class="chips pfilters">${modes.length > 1 ? `<div class="person-filter-group">${modes.map(([k, l]) => `<button class="chip f ${k === mode ? 'on' : ''}" tabindex="-1" data-pmode="${k}" data-k="pm:${k}" aria-pressed="${k === mode}">${l} (${credits[k].length})</button>`).join('')}</div>` : ''}
-    <div class="person-filter-group person-filter-kind"><span>Тип</span>${[['all', 'Всё'], ['film', 'Фильмы'], ['tv', 'Сериалы']].map(([k, l]) => `<button class="chip f ${k === kind ? 'on' : ''}" tabindex="-1" data-pkind="${k}" data-k="pk:${k}" aria-pressed="${k === kind}">${l}</button>`).join('')}</div></div>
-    <div class="grid" id="pGrid"></div>`;
-  const grid = $('#pGrid');
-  const paint = () => {
-    const focusKey = grid.contains(document.activeElement) ? document.activeElement.dataset.k : null;
-    const list = credits[mode].filter(x => kind === 'all' || (kind === 'tv') === (x.media_type === 'tv'));
-    grid.innerHTML = list.map(x => { const it = tmdbCard(x); return it ? cardHTML(it,'p:' + it.id,{orig:true,sub:[it.year,x.character || x.job || TYPES[it.type]].filter(Boolean).join(' · ')}) : ''; }).join('') || '<div class="empty" style="grid-column:1/-1"><b>В этой категории пока ничего нет</b></div>';
-    hookImages(grid);
-    if(focusKey){const target=[...grid.querySelectorAll('.f')].find(x=>x.dataset.k===focusKey);target?.focus({preventScroll:true});}
+  const state = {
+    pmode: modes.some(([key]) => key===r.personMode) ? r.personMode : modes[0]?.[0],
+    pkind: r.personKind || 'all', psort: r.personSort || 'popular', playout: r.personLayout || 'grid'
   };
-  window.__pn = { setMode: (m) => { r.personMode = mode = m; $$('[data-pmode]').forEach((b) => { const on=b.dataset.pmode===m;b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on)); }); paint(); }, setKind: (k) => { r.personKind = kind = k; $$('[data-pkind]').forEach((b) => { const on=b.dataset.pkind===k;b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on)); }); paint(); } };
-  paint();
-  focusFirst();
+  const persist = {pmode:'personMode',pkind:'personKind',psort:'personSort',playout:'personLayout'};
+  const chips = (group,choices) => choices.map(([value,label]) => `<button class="chip f" type="button" tabindex="-1" data-${group}="${value}" data-k="${group}:${value}" aria-pressed="false">${label}</button>`).join('');
+  const filters = modes.length ? `<div class="person-catalog-controls">
+      ${modes.length>1 ? `<div class="person-filter-group" role="group" aria-label="Роль">${chips('pmode',modes)}</div>` : ''}
+      <div class="person-filter-group" role="group" aria-label="Тип работы">${chips('pkind',PN_KINDS)}</div>
+      <div class="person-filter-group" role="group" aria-label="Сортировка">${chips('psort',PN_SORTS)}</div>
+    </div><div class="grid person-credits" id="pGrid"></div>` : `<div class="empty"><b>Фильмография пока недоступна</b>${cachedCredits}
+      ${!credits ? '<button class="btn f" type="button" tabindex="-1" data-person-retry data-k="person:retry">Повторить</button>' : ''}</div>`;
+  const sidebar = facts.length || bio ? `<aside class="person-sidebar">
+    ${facts.length ? `<dl class="person-facts">${facts.map(([label,value]) => `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>` : ''}
+    ${bio ? `<section class="person-bio-panel"><h2>Биография</h2><p id="pBio" class="person-bio-text${r.bioOpen ? ' open' : ''}">${esc(bio)}</p><button class="chip f" type="button" tabindex="-1" data-k="bio" data-act="bio" aria-controls="pBio" aria-expanded="${!!r.bioOpen}">${r.bioOpen ? 'Свернуть' : 'Читать полностью'}</button></section>` : ''}
+    </aside>` : '';
+  view.innerHTML = `<article class="page person-page">
+    <header class="person-hero">
+      ${featured ? `<img class="person-hero-art" src="${esc(TMI(featured.backdrop_path,'w1280'))}" alt="" decoding="async">` : ''}
+      <div class="phead"><div class="pphoto"><span>${esc((p.name || '?')[0])}</span>${photo ? `<img src="${esc(photo)}" alt="" decoding="async">` : ''}</div>
+        <div class="pinfo"><h1 class="pname">${esc(p.name)}</h1>${roles.length ? `<p class="person-roles">${esc(roles.join(' · '))}</p>` : ''}</div></div>
+    </header>
+    <div class="person-profile-layout">${sidebar}<section class="person-filmography" aria-labelledby="pCreditsTitle">
+      <div class="person-section-head"><h2 id="pCreditsTitle">Фильмография</h2>${modes.length ? `<div class="person-filter-group" role="group" aria-label="Вид фильмографии">${chips('playout',[['grid','Сетка'],['list','Список']])}</div>` : ''}</div>
+      ${filters}</section></div>
+    </article>`;
+  const page = $('.person-page',view), grid = $('#pGrid',page);
+  for (const img of $$('.person-hero img',page)) {
+    const remove = () => img.remove();
+    if (img.complete && !img.naturalWidth) remove();
+    else img.addEventListener('error',remove,{once:true});
+  }
+  const bioText = $('#pBio',page), bioButton = $('[data-act=bio]',page);
+  if (bioText && !r.bioOpen && bioText.scrollHeight <= bioText.clientHeight) bioButton.classList.add('hidden');
+
+  const updateChips = group => {
+    for (const button of $$(`[data-${group}]`,page)) {
+      const selected = button.dataset[group] === state[group];
+      button.classList.toggle('on',selected);
+      button.setAttribute('aria-pressed',String(selected));
+    }
+  };
+  const paint = () => {
+    grid.innerHTML = pnWorks(credits[state.pmode],state.pkind,state.psort).map(credit => {
+      const item = tmdbCard(credit);
+      const artwork = credit.backdrop_path ? TMI(credit.backdrop_path,'w780') : '';
+      return cardHTML(item,'p:'+item.id,{artwork,lazy:true,sub:[item.year,TYPES[item.type],credit.character || credit.job].filter(Boolean).join(' · ')});
+    }).join('') || '<div class="empty"><b>По этому фильтру ничего не найдено</b></div>';
+    hookImages(grid);
+  };
+  if (grid) {
+    for (const group of Object.keys(state)) updateChips(group);
+    grid.dataset.layout = state.playout;
+    paint();
+  }
+  page.addEventListener('click',e => {
+    const button = e.target.closest('button.f');
+    if (!button) return;
+    if (button === bioButton) {
+      r.bioOpen = bioText.classList.toggle('open');
+      button.textContent = r.bioOpen ? 'Свернуть' : 'Читать полностью';
+      button.setAttribute('aria-expanded',String(r.bioOpen));
+      return;
+    }
+    if (button.hasAttribute('data-person-retry')) { show(r); return; }
+    const group = Object.keys(state).find(key => button.dataset[key]);
+    if (!group || state[group] === button.dataset[group]) return;
+    r[persist[group]] = state[group] = button.dataset[group];
+    updateChips(group);
+    if (group === 'playout') grid.dataset.layout = state.playout;
+    else paint();
+  });
 }
 
-document.addEventListener('click', (e) => {
-  const el = e.target.closest('.f'); if (!el || route.name !== 'person') return;
-  if (el.dataset.pmode) window.__pn.setMode(el.dataset.pmode);
-  else if (el.dataset.pkind) window.__pn.setKind(el.dataset.pkind);
-  else if (el.dataset.personRetry) show(route);
-  else if (el.dataset.act === 'bio') { route.bioOpen = el.classList.toggle('open'); el.setAttribute('aria-expanded',String(route.bioOpen)); }
-});
 window.RENDER.person = renderPerson;
 
 /* поиск людей (TMDB) для экрана поиска */

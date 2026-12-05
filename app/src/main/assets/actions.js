@@ -19,6 +19,20 @@ document.addEventListener('keyup', (e) => {
 
 function refreshHere(focusKey) { show(route, { scroll: view.scrollTop, focus: focusKey }); }
 
+function historyMenuRemove(id) {
+  const key = String(id), entries = S.history.filter(item => String(item.id) === key);
+  if (!entries.length) return false;
+  let timestamp = Math.max(...entries.map(item => Number(item.ts) || 0));
+  for (const [progressKey, position] of Object.entries(S.progress || {})) {
+    const title = progressKey.replace(/^(?:vk|rutube)~[^~]+~/, '');
+    if (title === key || title.startsWith(key + ':')) timestamp = Math.max(timestamp, Number(position?.ts) || 0);
+  }
+  goneMark('h', key, timestamp);
+  S.history = S.history.filter(item => String(item.id) !== key);
+  save();
+  return true;
+}
+
 async function cardMenu(el) {
   const key = el.dataset.k;
   if (el.classList.contains('chc')) {
@@ -29,9 +43,9 @@ async function cardMenu(el) {
       ${recent ? '<button class="btn f" tabindex="-1" data-cm="chrecent" data-k="cm:rec">Убрать из недавних</button>' : ''}</div>`);
     window.__cm = { id: c.id, key }; return;
   }
-  const id = mediaRouteId(el.dataset.id);
+  const raw = el.dataset.id, id = /^(?:vk:-?\d+_\d+|rutube:[a-f\d]{32})$/i.test(raw) ? raw : mediaRouteId(raw);
   const name = $('.t', el)?.textContent || '';
-  const fav = isFav(id), hist = S.history.some((h) => h.id === id);
+  const fav = isFav(id), hist = S.history.some((h) => String(h.id) === String(id));
   const inCont = !!el.closest('#rCont');   // строка «Продолжить просмотр»: удаление из неё первым пунктом
   const bHist = hist ? `<button class="btn f" tabindex="-1" data-cm="hist" data-k="cm:hist">${inCont ? 'Убрать из «Продолжить просмотр»' : 'Убрать из истории просмотров'}</button>` : '';
   const bFav = `<button class="btn f" tabindex="-1" data-cm="fav" data-k="cm:fav">${fav ? 'Убрать из избранного' : 'В избранное'}</button>`;
@@ -45,13 +59,11 @@ document.addEventListener('click', async (e) => {
     const { id, key } = window.__cm || {}; const cm = el.dataset.cm;
     closeDlg();
     if (cm === 'fav') {
-      if (isFav(id)) { S.favs = S.favs.filter((f) => f.id !== id); goneMark('f', id); toast('Убрано из избранного'); }
-      else { let it = S.history.find((h) => h.id === id) || S.favs.find((f) => f.id === id); if (!it) { try { it = brief(await info(id)); } catch {} } if (it) { S.favs.unshift({ ...brief(it), at: Date.now() }); toast('Добавлено в избранное'); } }
-      save();
+      let item = [...S.favs, ...S.history].find((it) => String(it.id) === String(id));
+      if (!item) { try { item = await info(id); } catch {} }
+      if (item?.id != null) toggleFav(item);
     } else if (cm === 'hist') {
-      S.history = S.history.filter((h) => h.id !== id); goneMark('h', id);
-      for (const k of Object.keys(S.progress)) if (k === String(id) || k.startsWith(id + ':')) delete S.progress[k];
-      save(); toast('Убрано из истории');
+      if (historyMenuRemove(id)) toast('Убрано из истории');
     } else if (cm === 'chfav') { const on = tvToggleFav(id); toast(on ? 'Канал в избранном' : 'Убрано из избранного'); }
     else if (cm === 'chrecent') { const st = tvStats(); if (st[id]) delete st[id]; save(); toast('Убрано из недавних'); }
     refreshHere(key);

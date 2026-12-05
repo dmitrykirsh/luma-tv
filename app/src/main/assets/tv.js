@@ -367,7 +367,34 @@ function tvGuideSchedule(c){const link=tvX().tvEpgLinks?.[c.id];if(link?.id)retu
 function tvGuideRawSchedule(c){const id=(c.tvg&&TVD.epg.programmes[c.tvg])?c.tvg:TVD.epg.alias[c.id];const primary=(id&&TVD.epg.programmes[id])||[],world=TVW.epg[c.id]||[];const now=Date.now();return primary.some(p=>p[0]<=now&&p[1]>now)?primary:world.some(p=>p[0]<=now&&p[1]>now)?world:primary.some(p=>p[1]>now)?primary:world.length?world:primary;}
 let tvGuideOffset=0,tvGuideSelection=null;
 const tvGuideBegin=()=>Math.floor(Date.now()/1800000)*1800000+tvGuideOffset*1800000;
-function tvPickEpgLink(ch){if(!ch)return;const candidates=(TVD.list||[]).filter(c=>c.id!==ch.id&&tvGuideRawSchedule(c).length).sort((a,b)=>a.name.localeCompare(b.name,'ru'));const items=[{label:'Автоматически',v:'',on:!tvX().tvEpgLinks?.[ch.id]?.id},...candidates.map(c=>({label:c.name,v:c.id,on:tvX().tvEpgLinks?.[ch.id]?.id===c.id}))];pickDlg('Программа для '+ch.name,items,item=>{const source=candidates.find(c=>c.id===item.v);tvX().tvEpgLinks=tvX().tvEpgLinks||{};tvX().tvEpgLinks[ch.id]={id:source?.id||'',tvg:source?.tvg||'',name:source?.name||'',cc:source?.cc||'',ts:Date.now()};save();tvGuideUpdate();tvGuideFeature(ch);$('#tvgMap')?.focus({preventScroll:true});});const grid=$('#modal .pgrid'),head=$('#modal h3');if(grid&&head){head.insertAdjacentHTML('afterend','<input class="epg-tv-search f" tabindex="-1" data-k="epg:search" placeholder="Найти канал" aria-label="Найти канал">');const input=$('#modal .epg-tv-search');input.addEventListener('input',()=>{const q=input.value.trim().toLocaleLowerCase('ru-RU'),filtered=items.filter((x,i)=>i===0||x.label.toLocaleLowerCase('ru-RU').includes(q));window.__pk.items=filtered;grid.innerHTML=filtered.map((it,i)=>`<button class="pk f ${it.on?'on':''}" tabindex="-1" data-pk="${i}" data-k="pk:${i}"><i>${it.on?'✓':''}</i><span>${esc(it.label)}</span></button>`).join('');});}}
+function tvPickEpgLink(ch) {
+  if (!ch) return;
+  const unique = new Map([...TVD.channels, ...(TVW.all || [])].map(channel => [channel.id, channel]));
+  const candidates = [...unique.values()].filter(c => c.id !== ch.id && tvGuideRawSchedule(c).length)
+    .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  const linked = tvX().tvEpgLinks?.[ch.id]?.id;
+  const items = [
+    {label:'Автоматически', v:'', on:!linked},
+    ...candidates.map(c => ({label:c.name, v:c.id, on:linked === c.id}))
+  ];
+  pickDlg('Программа для ' + ch.name, items, item => {
+    const source = unique.get(item.v);
+    (tvX().tvEpgLinks ||= {})[ch.id] = {id:source?.id || '', tvg:source?.tvg || '', name:source?.name || '', cc:source?.cc || '', ts:Date.now()};
+    save();
+    tvGuideUpdate(); tvGuideFeature(ch);
+    $('#tvgMap')?.focus({ preventScroll:true });
+  });
+  const grid = $('#modal .pgrid'), head = $('#modal h3');
+  if (!grid || !head) return;
+  head.insertAdjacentHTML('afterend','<input class="epg-tv-search f" tabindex="-1" data-k="epg:search" placeholder="Найти канал" aria-label="Найти канал">');
+  const input = $('#modal .epg-tv-search');
+  input.addEventListener('input', () => {
+    const query = input.value.trim().toLocaleLowerCase('ru-RU');
+    const filtered = items.filter((x, i) => i === 0 || x.label.toLocaleLowerCase('ru-RU').includes(query));
+    window.__pk.items = filtered;
+    grid.innerHTML = filtered.map((it, i) => `<button class="pk f ${it.on ? 'on' : ''}" tabindex="-1" data-pk="${i}" data-k="pk:${i}"><i>${it.on ? '✓' : ''}</i><span>${esc(it.label)}</span></button>`).join('');
+  });
+}
 function tvGuideCells(c,begin,end){const now=Date.now(),rows=tvGuideSchedule(c).filter(p=>p[1]>begin&&p[0]<end);return rows.length?rows.map(p=>{const a=Math.max(0,(p[0]-begin)/(end-begin)*100),b=Math.min(100,(p[1]-begin)/(end-begin)*100);return `<span class="tvg-show ${p[0]<=now&&p[1]>now?'on':''} ${tvGuideSelection?.id===c.id&&tvGuideSelection.start===p[0]?'selected':''}" style="left:${a}%;width:${Math.max(0,b-a)}%"><b>${esc(p[2])}</b></span>`}).join(''):'<span class="tvg-empty">Нет данных программы</span>';}
 function tvGuideRow(c,begin,end){return `<button class="tvg-row f" tabindex="-1" data-guide-channel="${esc(c.id)}" data-k="guide:${esc(c.id)}"><span class="tvg-channel">${c.logo?`<img loading="lazy" src="${esc(tvPx(c.logo))}" alt="">`:`<i>${esc((c.name||'?')[0])}</i>`}<b>${esc(c.name)}</b></span><span class="tvg-line">${tvGuideCells(c,begin,end)}</span></button>`;}
 function tvGuideFeature(c){TVD.guideSelected=c.id;const link=tvX().tvEpgLinks?.[c.id];if(link?.id&&link.cc&&!TVW.epg[link.id])tvWideEpgLoad(link.cc);const map=$('#tvgMap');if(map)map.textContent=tvX().tvEpgLinks?.[c.id]?.id?'Программа: '+tvX().tvEpgLinks[c.id].name:'Привязать программу';const title=$('#tvgTitle'),sub=$('#tvgSubtitle'),logo=$('#tvgFeatureLogo');if(!c||!title||!sub)return;const now=tvNowNext(c),selected=tvGuideSelection?.id===c.id?tvGuideSchedule(c).find(p=>p[0]===tvGuideSelection.start):null;const reminder=$('#tvgReminder');if(reminder){const valid=!!selected&&Number(selected[0])>Date.now();reminder.classList.toggle('is-muted',!valid);reminder.setAttribute('aria-disabled',String(!valid));reminder.setAttribute('aria-pressed',String(valid&&tvProgramReminderOn(c,selected)));reminder.textContent=valid&&tvProgramReminderOn(c,selected)?'Напоминание включено':'Напомнить за 15 мин';}const label=$('.tvg-feature span');if(label)label.textContent=selected&&!(selected[0]<=Date.now()&&selected[1]>Date.now())?'ТЕЛЕВИЗОР · ВЫБРАННАЯ ПЕРЕДАЧА':'ТЕЛЕВИЗОР · СЕЙЧАС В ЭФИРЕ';title.textContent=selected?.[2]||now.now||c.name;sub.textContent=selected?c.name+' · '+new Date(selected[0]).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})+'–'+new Date(selected[1]).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}):now.now?c.name+' · '+(now.end?'до '+new Date(now.end).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}):'В эфире'):'Программа канала пока недоступна';if(logo){logo.innerHTML=c.logo?'<img alt="">':'<b></b>';const img=logo.querySelector('img');if(img){img.onerror=()=>{const fallback=document.createElement('b');fallback.textContent=(c.name||'?')[0];img.replaceWith(fallback);};img.src=tvPx(c.logo);}else logo.querySelector('b').textContent=(c.name||'?')[0];}}
@@ -446,7 +473,7 @@ window.RENDER.tvguide=renderTvGuide;
 const tvOpen = () => !$('#tvp').classList.contains('hidden');
 function tvEnsureDom() {
   if ($('#tvp')) return;
-  $('#stage').insertAdjacentHTML('beforeend', `<div id="tvp" class="hidden" tabindex="-1"><video id="tvv" playsinline></video><div id="tvst" class="hidden"><div class="spin" aria-hidden="true"></div><span role="status"></span><button type="button" id="tvRetry" class="btn f hidden" tabindex="-1">Повторить</button></div>
+  $('#stage').insertAdjacentHTML('beforeend', `<div id="tvp" class="hidden" tabindex="-1"><video id="tvv" playsinline></video><div id="tvst" class="hidden"><div class="spin" aria-hidden="true"></div><span role="status"></span><div class="tv-status-actions"><button type="button" id="tvRetry" class="btn f hidden" tabindex="-1">Повторить</button><button type="button" id="tvNextCh" class="btn f hidden" tabindex="-1">Следующий канал</button></div></div>
     <div id="tvOsd" class="hidden"><div class="pclk"></div><div class="o1"><b id="tvName"></b><span id="tvSrc"></span></div><div class="o2" id="tvNow"></div><div class="o3"><i id="tvBar"></i></div><div class="o4" id="tvNext"></div><div class="o5">▲ ▼ каналы · OK или ◀ список каналов · ▶ программа передач</div></div>
     <div id="tvList" class="hidden"></div><div id="tvProg" class="hidden"></div></div>`);
 }
@@ -459,8 +486,11 @@ function tvStatus(msg, failed = false) {
   $('.spin', status).classList.toggle('hidden', failed);
   const retry = $('#tvRetry', status);
   retry.classList.toggle('hidden', !failed);
+  const next = $('#tvNextCh', status);
+  next?.classList.toggle('hidden', !failed || tvZapList().length < 2);
   if (failed) {
     retry.onclick = () => tvPlay(TVD.cur, 0, false);
+    if (next) next.onclick = () => tvZap(1);
     if ($('#tvProg').classList.contains('hidden') && $('#tvList').classList.contains('hidden')) retry.focus({ preventScroll: true });
   }
 }
@@ -488,7 +518,7 @@ function tvStop() {
   if (hls) { try { hls.destroy(); } catch {} }
   const v = $('#tvv');
   if (!v) return;
-  v.onplaying = v.onwaiting = v.oncanplay = v.onerror = v.onpause = null;
+  v.onplaying = v.onwaiting = v.oncanplay = v.onerror = v.onpause = v.onended = null;
   v.pause();
   v.removeAttribute('src');
   v.load();
@@ -505,6 +535,8 @@ async function tvPlay(ch, srcIdx = 0, fresh = true, tries = 0) {
   if (fresh) { tvX().tvLast = ch.id; const st = tvStats(); const s = (st[ch.id] = st[ch.id] || { n: 0, t: 0, last: 0, name: '' }); s.last = Date.now(); s.n++; s.name = ch.name; save(); }
   const request=TVD.playRequest=(TVD.playRequest||0)+1;
   tvStop(); tvStatus(tries ? 'Пробуем другой источник…' : 'Подключаемся…'); tvOsd();
+  if (TVD.programMode === 'quality') tvOpenProg(ch, 'tp:back');
+  else tvUpdateProgramActions();
   if ($('#tvList').classList.contains('hidden') && $('#tvProg').classList.contains('hidden')) $('#tvp').focus({ preventScroll:true });
   let src = ch.sources[TVD.srcIdx]; const v = $('#tvv');
   const active = () => TVD.cur === ch && request === TVD.playRequest && tvOpen();
@@ -514,6 +546,8 @@ async function tvPlay(ch, srcIdx = 0, fresh = true, tries = 0) {
     failed = true;
     if (ch.sources.length > 1 && tries < ch.sources.length - 1) { const next=(TVD.srcIdx + 1) % ch.sources.length; tvPlay(ch, next, false, tries + 1); toast('Источник ' + (next + 1) + ' из ' + ch.sources.length); return; }
     tvStop();
+    if (TVD.programMode === 'quality') tvOpenProg(ch, 'tp:back');
+    else tvUpdateProgramActions();
     tvStatus('Канал сейчас недоступен', true);
   };
   if (!src) { fail(); return; }
@@ -531,7 +565,7 @@ async function tvPlay(ch, srcIdx = 0, fresh = true, tries = 0) {
     clearTimeout(TVD.stuckT); TVD.stuckT = null;
     if (active() && started) tvStatus('');
   };
-  v.onplaying = () => { if (active()) { started = true; clearTimeout(TVD.timers.startup); clearBuffering(); } };
+  v.onplaying = () => { if (active()) { started = true; clearTimeout(TVD.timers.startup); clearBuffering(); tvUpdateProgramActions(); } };
   v.oncanplay = v.onpause = clearBuffering;
   v.onwaiting = () => {
     if (!active() || !started || v.paused || TVD.stuckT) return;
@@ -539,12 +573,20 @@ async function tvPlay(ch, srcIdx = 0, fresh = true, tries = 0) {
     TVD.stuckT = setTimeout(fail, 20000);
   };
   v.onerror = () => { if (!TVD.hls && v.error) fail(); };
+  v.onended = fail;
   TVD.timers.startup = setTimeout(() => { if (!started) fail(); }, 20000);
   const isHls = /\.m3u8?(\?|#|$)/i.test(src.url) || !/\.(mp4|ts|mkv|avi|webm|mp3|aac|ogg|m4a)(\?|#|$)/i.test(src.url);
   if (isHls && window.Hls && Hls.isSupported()) {
     const h = new Hls({ maxBufferLength: 20, backBufferLength: 10, liveSyncDurationCount: 3, manifestLoadingTimeOut: 15000, levelLoadingTimeOut: 15000, fragLoadingTimeOut: 25000, manifestLoadingMaxRetry: 1, levelLoadingMaxRetry: 2, fragLoadingMaxRetry: 3 });
     let net = 0, med = 0;
-    h.on(Hls.Events.MANIFEST_PARSED, () => { if (active() && !failed) v.play().catch(() => {}); });
+    h.on(Hls.Events.MANIFEST_PARSED, () => {
+      if (!active() || failed) return;
+      const preferred = Number(tvX().player?.quality);
+      const levels = tvQualityOptions(h).filter(item => item.height > 0);
+      if (preferred > 0 && levels.length) h.currentLevel = (levels.find(item => item.height <= preferred) || levels.at(-1)).index;
+      tvUpdateProgramActions();
+      v.play().catch(() => {});
+    });
     h.on(Hls.Events.ERROR, (_e, d) => {
       if (!active() || failed || !d.fatal) return;
       if ([401, 403, 404, 410].includes(d.response?.code)) { fail(); return; }
@@ -565,15 +607,18 @@ function tvClose() {
   TVD.cur = null;
   const previous = TVD.returnFocus;
   TVD.returnFocus = null; TVD.programReturnFocus = null;
+  TVD.programMode = ''; TVD.programChannel = null;
   if (route.name === 'tv') show(route, { scroll:view.scrollTop, focus:previous?.dataset?.k || lastContent });
   else if (previous?.isConnected && previous.getClientRects().length) previous.focus({ preventScroll:true });
   else focusFirst();
 }
+const tvZapList = () => TVD.list.length ? TVD.list : TVD.channels;
 function tvZap(dir) {
-  const list = TVD.list.length ? TVD.list : TVD.channels;
-  let i = list.findIndex((c) => c.id === TVD.cur.id);
-  if (i < 0) i = 0;
-  tvPlay(list[(i + dir + list.length) % list.length]);
+  const list = tvZapList();
+  if (!list.length || !TVD.cur) return;
+  const i = list.findIndex(c => c.id === TVD.cur.id);
+  const index = i >= 0 ? (i + dir + list.length) % list.length : dir > 0 ? 0 : list.length - 1;
+  tvPlay(list[index]);
 }
 function tvOpenList() {
   const box = $('#tvList'), list = TVD.list.length ? TVD.list : TVD.channels;
@@ -585,11 +630,13 @@ function tvOpenList() {
   cur?.focus({ preventScroll: true }); cur?.scrollIntoView({ block: 'center' });
 }
 const tvHm = (ms) => new Date(ms).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
-function tvOpenProg(ch) {
+function tvOpenProg(ch, focusKey = '') {
   const box = $('#tvProg');
+  if (!box || !ch) return;
   if (!$('#tvList').classList.contains('hidden')) TVD.programReturnFocus = document.activeElement;
-  const id = (ch.tvg && TVD.epg.programmes[ch.tvg]) ? ch.tvg : TVD.epg.alias[ch.id];
-  const primary=(id&&TVD.epg.programmes[id])||[],world=TVW.epg[ch.id]||[],now=Date.now(),list=primary.some(p=>p[0]<=now&&p[1]>now)?primary:world.some(p=>p[0]<=now&&p[1]>now)?world:primary.some(p=>p[1]>now)?primary:world.length?world:primary;
+  TVD.programMode = 'schedule';
+  TVD.programChannel = ch;
+  const now = Date.now(), list = tvGuideSchedule(ch);
   let day = '', rows = '';
   for (const [s0, e0, title] of list) {
     if (e0 < now - 2 * 3600e3) continue;
@@ -598,19 +645,63 @@ function tvOpenProg(ch) {
     const isNow = s0 <= now && now < e0;
     rows += `<div class="tp-r f ${isNow ? 'now' : e0 < now ? 'past' : ''}" tabindex="-1" data-k="pg:${s0}"><span class="tm">${tvHm(s0)} – ${tvHm(e0)}</span><span class="ti">${esc(title)}</span>${isNow ? `<i style="width:${Math.round(100 * (now - s0) / (e0 - s0))}%"></i>` : ''}</div>`;
   }
-  const same = TVD.cur && TVD.cur.id === ch.id;
-  box.innerHTML = `<div class="tp-h"><b>${esc(ch.name)}</b>${same && ch.sources.length > 1 ? `<button class="tp-s f" tabindex="-1" data-tvsrc="1" data-k="tp:src">Источник ${TVD.srcIdx + 1} из ${ch.sources.length} ›</button>` : ''}<button type="button" class="tp-s f" tabindex="-1" data-tv-panel-back="1" data-k="tp:back">Закрыть</button></div><div class="tp-sub">${list.length ? 'Телепрограмма' : ''}</div>
+  box.innerHTML = `<div class="tp-h"><b>${esc(ch.name)}</b><button type="button" class="tp-s f" tabindex="-1" data-tv-panel-back="1" data-k="tp:back">Закрыть</button></div>
+    <div class="tp-actions hidden"><button class="tp-s f hidden" tabindex="-1" data-tvsrc="1" data-k="tp:src"></button><button type="button" class="tp-s f hidden" tabindex="-1" data-tv-live="1" data-k="tp:live">К эфиру</button><button type="button" class="tp-s f hidden" tabindex="-1" data-tv-quality="1" data-k="tp:quality">Качество</button></div>
+    <div class="tp-sub">${rows ? 'Телепрограмма' : ''}</div>
     <div class="tp-b">${rows || '<div class="empty" style="padding:60px 0;text-align:left">Для этого канала телепрограмма не найдена.</div>'}</div>`;
   box.classList.remove('hidden'); $('#tvList').classList.add('hidden');
-  const target = $('.tp-r.now', box) || $('.tp-r', box) || $('[data-tvsrc]', box) || $('[data-tv-panel-back]', box);
+  tvUpdateProgramActions();
+  const controls = $$('.f:not(.hidden)', box);
+  const target = controls.find(item => item.dataset.k === focusKey) || $('.tp-r.now', box) || $('.tp-r', box) || controls[0];
   target?.focus({ preventScroll: true }); target?.scrollIntoView({ block: 'center' });
+}
+function tvQualityOptions(hls = TVD.hls) {
+  return (hls?.levels || []).map((level, index) => {
+    const height = Number(level.height) || 0, bitrate = Number(level.bitrate) || 0;
+    return {index, height, bitrate, label:height ? height + 'p' : bitrate ? Math.round(bitrate / 1000) + ' кбит/с' : 'Поток ' + (index + 1)};
+  }).sort((a, b) => b.height - a.height || b.bitrate - a.bitrate);
+}
+function tvLivePosition() {
+  const hls = TVD.hls;
+  if (hls?.latestLevelDetails?.live !== false && Number.isFinite(hls?.liveSyncPosition)) return hls.liveSyncPosition;
+  const video = $('#tvv'), ranges = video?.duration === Infinity ? video.seekable : null;
+  if (!ranges?.length) return null;
+  const last = ranges.length - 1;
+  return Math.max(ranges.start(last), ranges.end(last) - 0.5);
+}
+function tvUpdateProgramActions() {
+  const box = $('#tvProg');
+  if (TVD.programMode !== 'schedule' || !box || box.classList.contains('hidden')) return;
+  const current = TVD.programChannel?.id === TVD.cur?.id ? TVD.cur : null;
+  const source = $('[data-tvsrc]', box), live = $('[data-tv-live]', box), quality = $('[data-tv-quality]', box);
+  const showSource = (current?.sources.length || 0) > 1;
+  const showLive = !!current && tvLivePosition() !== null;
+  const showQuality = !!current && tvQualityOptions().length > 1;
+  source.classList.toggle('hidden', !showSource);
+  live.classList.toggle('hidden', !showLive);
+  quality.classList.toggle('hidden', !showQuality);
+  if (showSource) source.textContent = 'Источник ' + (TVD.srcIdx + 1) + ' из ' + current.sources.length + ' ›';
+  $('.tp-actions', box).classList.toggle('hidden', !showSource && !showLive && !showQuality);
+  if (document.activeElement?.classList?.contains('hidden')) $('[data-tv-panel-back]', box).focus({ preventScroll:true });
+}
+function tvOpenQuality() {
+  const hls = TVD.hls, levels = tvQualityOptions(hls);
+  if (!hls || levels.length < 2) return;
+  const box = $('#tvProg'), current = hls.autoLevelEnabled ? -1 : hls.currentLevel;
+  TVD.programMode = 'quality';
+  box.innerHTML = `<div class="tp-h"><b>Качество</b><button type="button" class="tp-s f" tabindex="-1" data-tv-panel-back="1" data-k="tp:back">Назад</button></div>
+    <div class="tp-b">${[{index:-1,label:'Авто'}, ...levels].map(item => `<button type="button" class="tp-quality f" tabindex="-1" data-tv-level="${item.index}" data-k="tp:q:${item.index}" aria-pressed="${current === item.index}">${esc(item.label)}</button>`).join('')}</div>`;
+  ($('[aria-pressed=true]', box) || $('[data-tv-level]', box))?.focus({ preventScroll:true });
 }
 function tvKey(e) {
   if (!$('#tvList').classList.contains('hidden') || !$('#tvProg').classList.contains('hidden')) return false;   // панели управляются общим перемещением фокуса
   const k = e.key;
+  const retry = $('#tvRetry'), next = $('#tvNextCh'), focus = document.activeElement;
   if (k === 'ArrowUp') tvZap(-1);
   else if (k === 'ArrowDown') tvZap(1);
-  else if (k === 'Enter' && !$('#tvRetry').classList.contains('hidden')) $('#tvRetry').click();
+  else if (k === 'Enter' && !retry.classList.contains('hidden')) (focus === next && !next.classList.contains('hidden') ? next : retry).click();
+  else if (k === 'ArrowRight' && focus === retry && next && !next.classList.contains('hidden')) next.focus({ preventScroll:true });
+  else if (k === 'ArrowLeft' && focus === next && !retry.classList.contains('hidden')) retry.focus({ preventScroll:true });
   else if (k === 'ArrowLeft' || k === 'Enter') tvOpenList();
   else if (k === 'ArrowRight') tvOpenProg(TVD.cur);
   else return false;
@@ -624,9 +715,11 @@ function tvBack() {
     (retry.classList.contains('hidden') ? $('#tvp') : retry).focus({ preventScroll:true });
   };
   if (!p.classList.contains('hidden')) {
+    if (TVD.programMode === 'quality') { tvOpenProg(TVD.programChannel, 'tp:quality'); return true; }
     p.classList.add('hidden');
     const previous = TVD.programReturnFocus;
     TVD.programReturnFocus = null;
+    TVD.programMode = ''; TVD.programChannel = null;
     if (previous?.isConnected) {
       l.classList.remove('hidden');
       previous.focus({ preventScroll:true });
@@ -673,7 +766,21 @@ document.addEventListener('click', (e) => {
   else if (el.dataset.tvplay) { const c = tvChan(el.dataset.tvplay); $('#tvList').classList.add('hidden'); if (c) tvPlay(c); }
   else if (el.dataset.tvprog) { const c = tvChan(el.dataset.tvprog); if (c) tvOpenProg(c); }
   else if (el.dataset.tvPanelBack) tvBack();
-  else if (el.dataset.tvsrc) { tvPlay(TVD.cur, TVD.srcIdx + 1, false); tvOpenProg(TVD.cur); }
+  else if (el.dataset.tvsrc) { tvPlay(TVD.cur, TVD.srcIdx + 1, false); tvOpenProg(TVD.cur, 'tp:src'); }
+  else if (el.dataset.tvLive) {
+    const v = $('#tvv'), position = tvLivePosition();
+    if (position !== null) { v.currentTime = position; v.play().catch(() => {}); }
+    tvBack();
+  }
+  else if (el.dataset.tvQuality) tvOpenQuality();
+  else if (el.dataset.tvLevel !== undefined) {
+    const hls = TVD.hls, index = Number(el.dataset.tvLevel);
+    if (!hls || !Number.isInteger(index) || (index !== -1 && !hls.levels[index])) return;
+    hls.currentLevel = index;
+    (tvX().player ||= {}).quality = Number(hls.levels[index]?.height) || 0;
+    save();
+    tvOpenProg(TVD.programChannel, 'tp:quality');
+  }
   else if (el.dataset.tvstar) { const on = tvToggleFav(el.dataset.tvstar); el.classList.toggle('on', on); toast(on ? 'Канал в избранном' : 'Убрано из избранного'); tvOsd(); }
 });
 document.addEventListener('focusin', (e) => {

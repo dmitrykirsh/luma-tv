@@ -88,7 +88,7 @@ async function playItemNative(d, seasons, season, episode, opts = {}) {
   const key = progKey(d.id, season, episode);
   const resume = opts.fromStart ? null : resumeInfo(d.id, season, episode);
   const token = ++NP.token;
-  Object.assign(NP, { on: true, scrub: null, d, seasons, season, episode, key, tr: null, torr: false, secs: [], mode: 'play', menu: '', st: { p: 0, d: 0, pl: false, b: true, w: true }, lastSave: 0, subApplied: '', qualityApplied: false, aoAudioIndex:null, aoVoice:'' });
+  Object.assign(NP, { on: true, scrub: null, d, seasons, season, episode, key, fromStart: !!opts.fromStart, tr: null, torr: false, secs: [], mode: 'play', menu: '', st: { p: 0, d: 0, pl: false, b: true, w: true }, lastSave: 0, subApplied: '', qualityApplied: false, aoAudioIndex:null, aoVoice:'' });
   addHistory(d, season, episode);
   npEnsureDom(); npShow();
   $('#np .np-load').classList.remove('hidden'); $('#np .np-load span').textContent = 'Загружаем…';
@@ -113,13 +113,13 @@ async function playItemNative(d, seasons, season, episode, opts = {}) {
   renderNpButtons();
 }
 function npFail(msg) {
-  if (NP.rutube || NP.d?._vk) { toast(msg); npClose(true); return; }
-  if (NP.d?._ao) { toast(msg); npClose(true); return; }
-  if (NP.torr) { toast(msg); npClose(true); return; }
+  if (NP.rutube || NP.d?._vk || NP.d?._ao || NP.torr) { toast(msg); npClose(); return; }
   toast(msg + ' — открываем плеер сайта');
-  const { d, seasons, season, episode, returnFocus } = NP;
+  const { d, seasons, season, episode, returnFocus, st } = NP;
+  const canResume = st.d > 120000 && st.p >= 10000 && st.p < st.d - 45000;
+  const fromStart = NP.fromStart && !canResume;
   npClose(true);
-  if (npOrigPlayItem) npOrigPlayItem(d, seasons, season, episode, { returnFocus });
+  if (npOrigPlayItem) npOrigPlayItem(d, seasons, season, episode, { returnFocus, fromStart });
 }
 window.playItem = function (d, seasons, season, episode, opts) {
   if (NATIVE && NATIVE.npStart) return playItemNative(d, seasons, season, episode, opts);

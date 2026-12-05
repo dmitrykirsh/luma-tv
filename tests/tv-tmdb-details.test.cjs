@@ -8,6 +8,30 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname,'../app/src/main/assets/app.js'),'utf8');
 const declaration = name => source.match(new RegExp('^(?:async )?function ' + name + '\\([^\\n]*[\\s\\S]*?^}', 'm'))?.[0];
+const backupSource = source.slice(source.indexOf('const mergeFavorites ='), source.indexOf('/* ================= API'));
+
+test('AnimeOn franchise keeps provider titles for both native and TMDB anime routes', async () => {
+  const animeon = fs.readFileSync(path.join(__dirname,'../app/src/main/assets/animeon.js'),'utf8');
+  const code = animeon.match(/^async function tvAnimeOnTitle\([\s\S]*?^}/m)[0];
+  const find = vm.runInNewContext(code + '\n tvAnimeOnTitle');
+  const item = {id:'tmdb:tv:31910',name:'Наруто: Ураганные хроники',origin_name:'ナルト 疾風伝',year:2007,type:7};
+  const slug = 'naruto-uragannye-hroniki-1735';
+  const franchise = {currentId:9,nodes:[{id:9,name:item.name},{id:10,kind:'movie'},{id:11,kind:'special'}]};
+  const detail = {slug,title:'Наруто [ТВ-2]',titleOrig:'Naruto: Shippuuden',type:7,year:2007,franchise,genres:['Сёнен','Боевые искусства']};
+  const hits = [{slug,title:item.name,type:7,year:2007},{slug:'remake',title:item.name,type:7,year:2024}];
+  const calls = [];
+  const lookup = async (kind, key) => { calls.push([kind,key]); return kind === 'search' ? hits : detail; };
+
+  const matched = await find(item,lookup);
+  assert.equal(matched.franchise,franchise);
+  assert.deepEqual(matched.genres,['Сёнен','Боевые искусства']);
+  assert.deepEqual(calls.filter(([kind]) => kind === 'info'),[['info',slug]]);
+  assert.equal(await find({...item,_ao:detail},() => assert.fail('Native anime already has provider details')),detail);
+  assert.equal(await find(item,async () => [...hits,{...hits[0],slug:'other'}]),null);
+  assert.equal(await find(item,async kind => kind === 'search' ? hits : {...detail,slug:'other'}),null);
+  assert.equal(await find({...item,type:3},() => assert.fail('Ordinary series should not use AnimeOn')),null);
+  assert.equal(Object.hasOwn(item,'_ao'),false);
+});
 
 test('TMDB cards preserve exact movie and TV identities through details and artwork', async () => {
   const calls = [];
@@ -37,17 +61,18 @@ test('TMDB cards preserve exact movie and TV identities through details and artw
 
 test('Legacy backup movie ids restore current favorites, history, source progress and removals', () => {
   const now = Date.now(), S = {
-    favs:[{id:'tmdb:17',at:now-3}],
-    history:[{id:'tmdb:17',ts:now-3},{id:'tmdb:tv:17',ts:now-4}],
+    favs:[{id:'tmdb:17',at:now-3,poster:'tmdbimg://image/t/p/w342/saved.jpg'}],
+    history:[{id:'tmdb:17',ts:now-3},{id:'tmdb:tv:17',ts:now-4,poster:'/unchanged'}],
     progress:{'tmdb:17':{t:35,d:400,ts:now-3}},
     seen:{}, extra:{}, gone:{}, secrets:{}
   };
   const ctx = vm.createContext({ S, window:{}, save(){} });
-  vm.runInContext(source.slice(source.indexOf('const mergeFavorites ='), source.indexOf('/* ================= API')) + '\nthis.importMedia = mergeBackup;',ctx);
+  vm.runInContext(backupSource + '\nthis.importMedia = mergeBackup;',ctx);
   assert.equal(S.history[0].id,'tmdb:movie:17');
+  assert.equal(S.favs[0].poster,'https://image.tmdb.org/t/p/w342/saved.jpg');
   ctx.importMedia({app:'Luma',data:{
     favs:[{id:'tmdb:movie:17',at:now-1}],
-    history:[{id:'tmdb:17',ts:now-1,source:'vk',vkId:'1_2'}],
+    history:[{id:'tmdb:17',ts:now-1,source:'vk',vkId:'1_2',poster:'tmdbimg://image/t/p/w342/imported.jpg'}],
     progress:{'vk~1_2~tmdb:17':{t:67,d:400,ts:now-1}},
     sourceHistory:{'vk~1_2~tmdb:17':{id:'tmdb:17',ts:now-1}},
     gone:{'f:tmdb:17':now}
@@ -55,9 +80,34 @@ test('Legacy backup movie ids restore current favorites, history, source progres
   assert.equal(S.favs.length,0);
   assert.deepEqual(Array.from(S.history, item => item.id),['tmdb:movie:17','tmdb:tv:17']);
   assert.equal(S.history[0].vkId,'1_2');
+  assert.equal(S.history[0].poster,'https://image.tmdb.org/t/p/w342/imported.jpg');
+  assert.equal(S.history[1].poster,'/unchanged');
   assert.equal(S.progress['tmdb:movie:17'].t,35);
   assert.equal(S.progress['vk~1_2~tmdb:movie:17'].t,67);
   assert.equal(S.extra.sourceHistory['vk~1_2~tmdb:movie:17'].id,'tmdb:movie:17');
+});
+
+test('long-OK history removal keeps saved positions and rejects a stale synced history entry', () => {
+  const now = Date.now(), id = 'tmdb:tv:17';
+  const history = {id,ts:now}, progress = {
+    [`${id}:1:2`]:{t:35,d:400,ts:now + 5000},
+    [`vk~1_2~${id}:1:2`]:{t:67,d:400,ts:now + 10000},
+    [`rutube~video~${id}:1:2`]:{t:76,d:400,ts:now + 15000},
+    'tmdb:tv:171:1:2':{t:80,d:400,ts:now + 35000}
+  };
+  const S = {favs:[],history:[history,{id:22,ts:now}],progress,seen:{},extra:{},gone:{},secrets:{}};
+  const actions = fs.readFileSync(path.join(__dirname,'../app/src/main/assets/actions.js'),'utf8');
+  const remove = actions.match(/^function historyMenuRemove\([\s\S]*?^}/m)[0];
+  const goneMark = source.slice(source.indexOf('const goneMark ='),source.indexOf('const isFav ='));
+  const ctx = vm.createContext({ S, window:{}, payload:{app:'Luma',data:{history:[history],progress}}, save(){} });
+  vm.runInContext(backupSource + '\n' + goneMark + remove,ctx);
+  assert.equal(vm.runInContext(`historyMenuRemove('${id}')`,ctx),true);
+  assert.deepEqual(Array.from(S.history,item=>item.id),[22]);
+  assert.equal(S.gone['h:' + id],now + 15001);
+  assert.deepEqual({...S.progress},progress);
+  vm.runInContext('mergeBackup(payload)',ctx);
+  assert.deepEqual(Array.from(S.history,item=>item.id),[22]);
+  assert.deepEqual({...S.progress},progress);
 });
 
 test('TMDB shelves exclude unreleased, posterless and talk-show rows', () => {

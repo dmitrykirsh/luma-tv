@@ -1,26 +1,33 @@
 'use strict';
 // Проверка выполняется только при запуске и по запросу пользователя.
+function tvEpisodeNoticeId(id) {
+  const parts = /^(?:episodes:)?(?:(ao:[^:]+):(\d+(?:,\d+)*)|(luma:\d+):(\d+:\d+(?:,\d+:\d+)*))$/.exec(id);
+  if (!parts) return id;
+  const [source, episodes] = parts[1] ? parts.slice(1, 3) : parts.slice(3, 5);
+  return `episodes:${source}:${[...new Set(episodes.split(','))].sort().join(',')}`;
+}
+function mergeTvNoticeItems(items) {
+  const byId = new Map();
+  for (const item of items) {
+    if (typeof item?.id !== 'string' || !item.id || item.sportReminder) continue;
+    const id = tvEpisodeNoticeId(item.id), previous = byId.get(id);
+    const latest = previous && Number(previous.at || 0) >= Number(item.at || 0) ? previous : item;
+    byId.set(id, { ...latest, id, read: Boolean(previous?.read || item.read) });
+  }
+  return [...byId.values()].sort((a,b) => Number(b.at || 0) - Number(a.at || 0)).slice(0,200);
+}
 const tvNotices = () => {
   const x = S.extra ||= {};
   if (!x.notifications || typeof x.notifications !== 'object') x.notifications = { snapshot:{}, items:[] };
   const n = x.notifications;
   if (!n.snapshot || typeof n.snapshot !== 'object') n.snapshot = {};
   if (!Array.isArray(n.items)) n.items = [];
-  else if (n.items.some(item => !item?.id || item.sportReminder)) n.items = n.items.filter(item => item?.id && !item.sportReminder);
+  else if (n.items.some(item => !item?.id || item.sportReminder || tvEpisodeNoticeId(item.id) !== item.id)) n.items = mergeTvNoticeItems(n.items);
   return n;
 };
 function mergeTvNoticeBackup(data) {
   const n = tvNotices();
-  if (Array.isArray(data.lumaNotifications)) {
-    const byId = new Map();
-    for (const item of [...n.items, ...data.lumaNotifications]) {
-      if (typeof item?.id !== 'string' || !item.id || item.sportReminder) continue;
-      const prev = byId.get(item.id);
-      const latest = prev && Number(prev.at || 0) >= Number(item.at || 0) ? prev : item;
-      byId.set(item.id, { ...latest, read: Boolean(prev?.read || item.read) });
-    }
-    n.items = [...byId.values()].sort((a,b) => Number(b.at || 0) - Number(a.at || 0)).slice(0,200);
-  }
+  if (Array.isArray(data.lumaNotifications)) n.items = mergeTvNoticeItems([...n.items, ...data.lumaNotifications]);
   const incoming = data.animeNotificationSnapshot;
   if (incoming && typeof incoming === 'object' && !Array.isArray(incoming)) {
     for (const [key, value] of Object.entries(incoming)) {
@@ -121,7 +128,8 @@ window.updateNoticeBadge = () => {
   badge.hidden=!count;badge.textContent=count>99?'99+':String(count);
 };
 function tvNoticeAdd(state,item) {
-  if(!state.items.some(x=>x.id===item.id))state.items.unshift({...item,at:Date.now(),read:false});
+  const id = tvEpisodeNoticeId(item.id);
+  if(!state.items.some(x=>x.id===id))state.items.unshift({...item,id,at:Date.now(),read:false});
 }
 async function tvSeriesSchedule(item){
   const names=[item.name,item.origin_name].map(nrm).filter(Boolean),hits=new Map(),year=Number(item.year)||0;if(!names.length)return null;
@@ -132,7 +140,7 @@ async function tvSeriesSchedule(item){
 }
 function tvUpcoming(){
   const state=tvNotices(),out=[],seen=new Set();for(const item of [...(S.favs||[]),...(S.history||[])]){
-    const slug=item.aoSlug||(String(item.id).startsWith('ao:')?String(item.id).slice(3):''),id=slug?'ao:'+slug:Number(item.routeId||item.id),key=String(id);if(seen.has(key))continue;seen.add(key);
+    const slug=item.aoSlug||(String(item.id).startsWith('ao:')?String(item.id).slice(3):''),id=slug?'ao:'+slug:mediaRouteId(item.routeId||item.id),key=String(id);if(seen.has(key))continue;seen.add(key);
     if(slug){const at=Date.parse(state.snapshot['air:'+slug]||'');if(Number.isFinite(at)&&at>Date.now())out.push({item:{...item,id},at,source:'AnimeOn',label:new Date(at).toLocaleString('ru-RU',{day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'})+' · эфир AnimeOn'});}
     else {const s=state.snapshot['schedule:luma:'+id],at=premiereDay(s?.date);if(at!==null&&at>=premiereToday())out.push({item:{...item,id},at,source:'TMDB',label:new Date(at).toLocaleDateString('ru-RU',{day:'numeric',month:'long'})+' · '+s.season+'×'+s.episode+' · эфир по TMDB'});}
   }return out.sort((a,b)=>a.at-b.at);
@@ -195,7 +203,7 @@ document.addEventListener('click', e => {
   if (e.target.closest('[data-noticecheck]')) { tvCheckNotices(true); return; }
   if (e.target.closest('[data-premieresearch]')) { go('premiereSearch'); return; }
   const upcoming = e.target.closest('[data-upcoming]');
-  if (upcoming) { const id = upcoming.dataset.upcoming; go('details',{id:id.startsWith('ao:')?id:Number(id)}); return; }
+  if (upcoming) { go('details', { id: mediaRouteId(upcoming.dataset.upcoming) }); return; }
   const premiere = e.target.closest('[data-premiere]');
   if (premiere) { go('premiere',{id:Number(premiere.dataset.premiere)}); return; }
   const row = e.target.closest('[data-notice]');
@@ -206,7 +214,7 @@ document.addEventListener('click', e => {
   if (notice.tvReminder) window.tvOpenReminder(notice.tvReminder);
   else if (notice.premiereId) go('premiere',{id:Number(notice.premiereId)});
   else if (notice.slug) go('details',{id:`ao:${notice.slug}`});
-  else if (notice.routeId) go('details',{id:notice.routeId});
+  else if (notice.routeId) go('details', { id: mediaRouteId(notice.routeId) });
 });
 let premiereSearchSeq=0,premiereDrafts=new Map();
 window.RENDER.premiereSearch = (_,token) => {

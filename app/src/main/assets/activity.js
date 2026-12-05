@@ -17,6 +17,6 @@ document.addEventListener('click', e => {
   const entry = [...S.history, ...S.favs].find(item => String(item.routeId || item.id) === id);
   if (entry && /^vk:-?\d+_\d+$/.test(id)) { playVkTitle(entry,[],null,null,{id:id.slice(3)}); return; }
   if (entry && /^rutube:[a-f\d]{32}$/i.test(id)) { playRutubeTitle(entry,[],null,null,{id:id.slice(7),duration:entry.rutubeDuration || 0}); return; }
-  if (/^ao:/.test(id)) go('details',{id});
-  else if (Number.isSafeInteger(Number(id)) && Number(id) > 0) go('details',{id:Number(id)});
+  const mediaId = mediaRouteId(id);
+  if (/^ao:/.test(id) || tmdbCardIdentity(mediaId) || (Number.isSafeInteger(mediaId) && mediaId > 0)) go('details', { id: mediaId });
 });

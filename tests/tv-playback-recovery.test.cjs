@@ -32,7 +32,7 @@ function fixture() {
     };
   }
   document.createElement = () => Object.assign(node(), { contentWindow:{ postMessage() {} } });
-  for (const selector of ['#tvp','#tvv','#tvst','#tvRetry','#tvOsd','#tvList','#tvProg','span','.spin','.o3','#trl','#trlStatus','#trlStatusText','#trlRetry','#ytExternal']) {
+  for (const selector of ['#tvp','#tvv','#tvst','#tvRetry','#tvNextCh','#tvOsd','#tvList','#tvProg','span','.spin','.o3','#trl','#trlStatus','#trlStatusText','#trlRetry','#ytExternal']) {
     nodes.set(selector, node(true));
   }
   const listeners = new Map();
@@ -115,6 +115,52 @@ test('Native failure and sustained buffering try the reserve once, then expose R
   video.onwaiting();
   f.expire(20000);
   assert.equal(sourceUrl(video.src), f.scope.channel.sources[1].url);
+});
+
+test('An ended live stream exposes the next channel on the remote', async () => {
+  const f = fixture();
+  f.scope.channels = [
+    { id:'one', name:'В эфире', sources:[{ url:'https://example.invalid/one.mp4' }] },
+    { id:'two', name:'Следующий', sources:[{ url:'https://example.invalid/two.mp4' }] }
+  ];
+  f.run(read('tv.js'));
+  await f.run('tvOsd = () => {}; TVD.list = channels; tvPlay(channels[0]);');
+  const video = f.nodes.get('#tvv');
+  video.onplaying();
+  video.onended();
+  assert.equal(f.document.activeElement, f.nodes.get('#tvRetry'));
+  assert.equal(f.nodes.get('#tvNextCh').classList.contains('hidden'), false);
+  assert.equal(f.run('tvKey({ key:"ArrowRight", preventDefault(){} })'), true);
+  assert.equal(f.document.activeElement, f.nodes.get('#tvNextCh'));
+  assert.equal(f.run('tvKey({ key:"Enter", preventDefault(){} })'), true);
+  assert.equal(sourceUrl(video.src), f.scope.channels[1].sources[0].url);
+  assert.equal(f.nodes.get('#tvNextCh').classList.contains('hidden'), true);
+});
+
+test('The Luma site player fallback preserves starting over until there is new progress', async () => {
+  const f = fixture(), calls = [];
+  Object.assign(f.scope, {
+    playItem: (...args) => calls.push(args),
+    title: { id:42, name:'Фильм', type:'film' },
+    TYPES:{ film:'Фильм' },
+    progKey: id => String(id),
+    resumeInfo: () => ({ t:500, d:7200 }),
+    addHistory() {}
+  });
+  for (const selector of ['#np .np-load','#np .np-load span','#np .np-title b','#np .np-title span']) {
+    f.nodes.set(selector, { textContent:'', classList:{ remove(){} } });
+  }
+  f.run(read('nplayer.js'));
+  f.run(`npEnsureDom = npShow = closeNpMenu = npOsd = () => {}; npClose = () => { NP.on = false; };
+    npEmbed = async () => { throw Error('fixture startup failure'); };`);
+  await f.run('playItemNative(title, [], null, null, {fromStart:true})');
+  assert.equal(calls.at(-1)[4].fromStart, true);
+
+  f.run('NP.st = {p:15200, d:7200000}; npFail("fixture after playing")');
+  assert.equal(calls.at(-1)[4].fromStart, false);
+
+  await f.run('playItemNative(title, [], null, null)');
+  assert.equal(calls.at(-1)[4].fromStart, false);
 });
 
 test('YouTube opens in Luma, ignores a stale callback, and offers retry and external playback', async () => {

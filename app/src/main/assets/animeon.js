@@ -101,7 +101,7 @@ function initAnimeon({ ipcMain, getStore, saveStore }) {
       poster: abs(c.anime_poster || c.poster || md.anime_poster || ''),
       description: c.description || md.anime_description || md.description || '',
       highlights, faq,
-      genres: c.genres || md.anime_genres || [],
+      genres: Array.isArray(c.genres) && c.genres.length ? c.genres : md.anime_genres || [],
       duration: md.duration || 0,
       mpaa: md.rating_mpaa || '',
       studios: md.anime_studios || [],
@@ -268,6 +268,28 @@ initAnimeon({ipcMain:{handle:(name,fn)=>{aoHandlers[name]=fn;}},getStore:()=>tvX
 const aoCall=(name,...args)=>aoHandlers['animeon:'+name](null,...args);
 
 function aoCompactToTv(c) { return { id:'ao:'+c.slug, type:c.type, name:c.title, origin_name:c.titleOrig, poster:c.poster, year:c.year, kp_rating:c.kpRating||0, imdb_rating:c.imdbRating||0 }; }
+
+async function tvAnimeOnTitle(item, request = aoCall) {
+  if (item._ao) return item._ao;
+  const key = value => String(value || '').normalize('NFKC').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const titles = new Map([item.name,item.origin_name].map(title => [key(title),title]).filter(([name]) => name));
+  const year = Number(item.year), type = Number(item.type);
+  if (!titles.size || !year || ![6,7].includes(type)) return null;
+
+  const hits = (await Promise.all([...titles.values()].map(title => request('search',title)))).flat();
+  const matches = new Set(hits.filter(hit => hit?.slug && Number(hit.type) === type && Number(hit.year) === year &&
+    [hit.title,hit.titleOrig].some(title => titles.has(key(title)))).map(hit => hit.slug));
+  if (matches.size !== 1) return null;
+
+  const [slug] = matches;
+  const detail = await request('info',slug);
+  if (!detail) throw new Error('AnimeOn unavailable');
+  if (detail.slug !== slug || Number(detail.type) !== type || Number(detail.year) !== year) return null;
+  const franchise = detail.franchise;
+  const current = franchise?.nodes?.find(node => String(node.id) === String(franchise.currentId));
+  const names = [detail.title,detail.titleOrig,...(detail.aliases || []),current?.name];
+  return names.some(title => titles.has(key(title))) ? detail : null;
+}
 window.lumaAnimeHome = async () => ((await aoCall('catalog', { sort:'popular', limit:20 })).items || []).map(aoCompactToTv);
 window.lumaAnimeSuggestions = async lists => {const all=await Promise.all(lists.map(l=>aoCall('collection',l.url.slice(8)).then(c=>c?.items||[]).catch(()=>[]))),seen=new Set(),items=[];for(let i=0;i<300&&items.length<20;i++){let found=false;for(const list of all){const x=list[i];if(!x)continue;found=true;if(!x.slug||seen.has(x.slug)||wasOpened(x))continue;seen.add(x.slug);items.push(aoCompactToTv(x));if(items.length>=20)break;}if(!found)break;}return items;};
 function aoFollowupsFor(ao,history,done,opened){

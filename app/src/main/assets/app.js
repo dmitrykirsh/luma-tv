@@ -102,14 +102,17 @@ function normalizeLegacyTmdbKey(value) {
 
 function normalizeLegacyTmdbData(data) {
   const normalized = { ...data };
+  const normalizePoster = (poster) => typeof poster === 'string' ? poster.replace(/^tmdbimg:\/\/image\/t\/p\//, 'https://image.tmdb.org/t/p/') : poster;
   const normalizeItem = item => {
     if (!item || typeof item !== 'object') return item;
-    const id = normalizeLegacyTmdbKey(item.id), routeId = normalizeLegacyTmdbKey(item.routeId);
-    if (id === item.id && routeId === item.routeId) return item;
-    return { ...item, id, ...(routeId === undefined ? {} : {routeId}) };
+    const id = normalizeLegacyTmdbKey(item.id), routeId = normalizeLegacyTmdbKey(item.routeId), poster = normalizePoster(item.poster);
+    if (id === item.id && routeId === item.routeId && poster === item.poster) return item;
+    return { ...item, id, ...(routeId === undefined ? {} : {routeId}), ...(poster === undefined ? {} : {poster}) };
   };
   if (Array.isArray(data.favs)) normalized.favs = mergeFavorites(data.favs.map(normalizeItem));
   if (Array.isArray(data.history)) normalized.history = mergeHistory(data.history.map(normalizeItem));
+  if (Array.isArray(data.lumaNotifications)) normalized.lumaNotifications = data.lumaNotifications.map(normalizeItem);
+  if (Array.isArray(data.notifications?.items)) normalized.notifications = { ...data.notifications, items: data.notifications.items.map(normalizeItem) };
   const newest = (earlier, later) => Number(later?.ts || 0) > Number(earlier?.ts || 0) ? later : earlier;
   const mergeKeys = (field, merge, read = value => value) => {
     const source = data[field];
@@ -321,8 +324,9 @@ function cardHTML(it, key, opt = {}) {
   const r = opt.imdbFirst ? Number(it.imdb_rating ?? it.imdb) || rate(it) : rate(it);
   const pct = opt.pct || 0;
   const sub = opt.sub || [it.year, TYPES[it.type]].filter(Boolean).join(' · ');
-  return `<div class="card f${/^(?:vk|rutube):/.test(String(it.id)) ? ' video-thumb' : ''}" tabindex="-1" data-k="${esc(key)}" data-id="${esc(it.id)}" data-media-type="${esc(it.type || '')}" data-poster="${esc(posterOf(it))}" data-alt="${esc(it.alt || '')}">
-    <div class="poster">${posterOf(it) ? `<img decoding="async" src="${esc(posterOf(it))}" alt="">` : ''}<div class="ph">${esc(it.name)}</div>
+  const poster = posterOf(it), artwork = opt.artwork || poster;
+  return `<div class="card f${/^(?:vk|rutube):/.test(String(it.id)) ? ' video-thumb' : ''}" tabindex="-1" data-k="${esc(key)}" data-id="${esc(it.id)}" data-media-type="${esc(it.type || '')}" data-poster="${esc(poster)}" data-alt="${esc(it.alt || '')}">
+    <div class="poster">${artwork ? `<img decoding="async"${opt.lazy ? ' loading="lazy"' : ''} src="${esc(artwork)}" alt="">` : ''}<div class="ph">${esc(it.name)}</div>
     ${it.quality ? `<span class="q">${esc(it.quality)}</span>` : ''}${r ? `<span class="rt">${r.toFixed(1)}</span>` : ''}${pct ? `<i class="pb" style="width:${pct}%"></i>` : ''}</div>
     <div class="t">${esc(it.name)}</div>${opt.orig && it.origin_name && String(it.origin_name).trim().toLowerCase() !== String(it.name).trim().toLowerCase() ? `<div class="o">${esc(it.origin_name)}</div>` : ''}<div class="s">${esc(sub)}</div></div>`;
 }
@@ -641,7 +645,42 @@ async function feedEnrich() {
     if (n) { try { localStorage.setItem('luma.tv.fbd', JSON.stringify(feedBd)); } catch {} setTimeout(feedPublish, 0); }
   } finally { feedBusy = false; }
 }
-window.lumaOpen = (id, play) => { try { if (!playerOpen()) go('details', { id: mediaRouteId(id), autoplay: !!play }); } catch {} };   // luma://open?id=…&play=1
+function playSourceHistoryEntry(entry) {
+  if (!entry) return false;
+  const id = String(entry.id);
+  if (/^vk:-?\d+_\d+$/.test(id)) {
+    playVkTitle(entry, [], null, null, { id: id.slice(3) });
+    return true;
+  }
+  if (/^rutube:[a-f\d]{32}$/i.test(id)) {
+    playRutubeTitle(entry, [], null, null, { id: id.slice(7), duration: entry.rutubeDuration || 0 });
+    return true;
+  }
+  return false;
+}
+
+window.lumaOpen = (id, play) => {
+  const directSource = /^(?:vk|rutube):/.test(id);
+  const entry = directSource && play === true && S.history.find(h => String(h.id) === id);
+  if (directSource && !entry) return;
+  if (window.npActive?.()) npClose(true);
+  if (window.tvPlayerOpen?.()) tvClose();
+  if (window.trailerOpen?.()) closeTrailer();
+  if (playerOpen()) closePlayer();
+  if (!directSource) go('details', { id: mediaRouteId(id), autoplay: play === true });
+  else playSourceHistoryEntry(entry);
+};
+
+window.lumaTakeLauncherLink = () => {
+  if (!homeReady || document.readyState === 'loading') return;
+  try {
+    const pending = NATIVE?.takeLink?.();
+    if (!pending) return;
+    const { target, id, play } = JSON.parse(pending);
+    if (target === 'open') window.lumaOpen(id, play);
+    if (target === 'tv') window.lumaOpenTv(id);
+  } catch {}
+};
 
 function heroBuild(items, opt = {}) {
   const box = $('#hero'); if (!box || !items.length) { box?.remove(); return; }
@@ -933,12 +972,6 @@ async function renderSearch(r, token) {
   let requesting = false;
   const active = (request, text) => alive(token) && request === searchSeq && q.value.trim() === text;
   const message = text => { feedback.hidden = !text; feedback.textContent = text; };
-  const openFirst = () => {
-    const first = results.querySelector('.f');
-    if (!first) return;
-    first.focus({ preventScroll:true });
-    ensureVisible(first,true);
-  };
   function resetGoogle() {
     r.google = false;
     requesting = false;
@@ -947,44 +980,82 @@ async function renderSearch(r, token) {
     message('');
   }
 
-  async function run() {
+  const waiting = '<div class="empty" role="status" aria-label="Ищем"><div class="spin"></div></div>';
+  const needQuery = '<div class="empty"><b>Что будем смотреть?</b><span>Введите название фильма или сериала.</span></div>';
+  async function run(focusFrom = null) {
     resetGoogle();
     const query = q.value.trim(), request = ++searchSeq;
-    if (query.length < 2) return;
-    results.innerHTML = '<div class="empty"><div class="spin"></div></div>';
+    if (query.length < 2) { results.innerHTML = needQuery; return; }
+    const sections = [
+      ['media', 'Фильмы и сериалы', 'grid'], ['anime', 'Аниме', 'grid'], ['people', 'Люди', 'track people']
+    ];
+    results.innerHTML = sections.map(([name,title,kind]) => `<section class="tv-search-results" data-search-section="${name}" hidden><h2>${title}</h2><div class="${kind}"></div></section>`).join('') + waiting;
+    const containers = Object.fromEntries(sections.map(([name]) => [name, results.querySelector(`[data-search-section="${name}"]`)]));
+    const spinner = results.querySelector('[role="status"]');
+    const paint = (name, markup) => {
+      const el = containers[name];
+      el.querySelector('div').innerHTML = markup;
+      el.hidden = !markup;
+      hookImages(el);
+    };
     const mediaSearch = async () => {
       const result = await tmdb('/search/multi', { query, include_adult:'false' });
       return (result.results || []).filter(item => ['movie','tv'].includes(item.media_type) && !item.adult)
         .map(item => tmdbCard(item, item.media_type)).filter(Boolean);
     };
-    const [media, anime, people] = await Promise.allSettled([mediaSearch(), aoCall('search', query), peopleSearch(query)]);
-    if (!active(request, query)) return;
-    const animeItems = (Array.isArray(anime.value) ? anime.value : []).filter(x => x.slug).map(aoCompactToTv);
     const key = value => String(value || '').toLowerCase().replace(/ё/g,'е').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
     const needle = key(query);
     const same = item => [item.name,item.origin_name].some(name => key(name) === needle);
-    const mediaItems = (media.value || []).filter(item => !(item.type === 7 &&
-      animeItems.some(anime => anime.year === item.year && key(anime.name).startsWith(key(item.name)))));
-    const animeFirst = animeItems.some(same) || (!mediaItems.some(same) &&
-      animeItems.some(item => [item.name,item.origin_name].some(name => key(name).startsWith(needle))));
-    const section = (title, markup, type) => markup ? '<section class="tv-search-results"><h2>' + title +
-      '</h2><div class="' + type + '">' + markup + '</div></section>' : '';
     const cards = items => items.map(it => cardHTML(it, 's:' + it.id)).join('');
-    const films = section('Фильмы и сериалы', cards(mediaItems), 'grid');
-    const animations = section('Аниме', cards(animeItems), 'grid');
-    const personCards = (people.value || []).map(person => '<div class="person f" tabindex="-1" data-tmdbp="' +
+    const personCards = items => items.map(person => '<div class="person f" tabindex="-1" data-tmdbp="' +
       esc(person.id) + '" data-k="pe' + esc(person.id) + '"><div class="pha">' +
       (person.photo ? '<img loading="lazy" src="' + esc(person.photo) + '" alt="">' : '<span>' + esc((person.name || '?')[0]) + '</span>') +
       '</div><b>' + esc(person.name) + '</b>' + (person.dept ? '<small>' + esc(person.dept) + '</small>' : '') + '</div>').join('');
-    results.innerHTML = (animeFirst ? animations + films : films + animations) + section('Люди',personCards,'track people');
-    if (!results.innerHTML) {
-      const failed = [media,anime,people].some(result => result.status === 'rejected');
+    let mediaItems = [], animeItems = [], pending = 3, failed = false;
+    const matchAnime = (item) => item.type === 7 && animeItems.some(anime =>
+      anime.year === item.year && key(anime.name).startsWith(key(item.name)));
+    function updateOrder() {
+      const selected = document.activeElement;
+      const duplicates = new Set(mediaItems.filter(matchAnime).map(item => String(item.id)));
+      const mediaCards = $$('.card', containers.media);
+      for (const card of mediaCards) card.hidden = duplicates.has(card.dataset.id) && card !== selected;
+      containers.media.hidden = !mediaCards.some(card => !card.hidden);
+      // Once a viewer has moved into results, keep their section in place.
+      if (results.contains(selected)) return;
+      const animeFirst = animeItems.some(same) || (!mediaItems.some(item => !duplicates.has(String(item.id)) && same(item)) &&
+        animeItems.some(item => [item.name,item.origin_name].some(name => key(name).startsWith(needle))));
+      const first = animeFirst ? containers.anime : containers.media;
+      if (first !== results.firstElementChild) results.prepend(first);
+    }
+    async function load(loadItems, paintItems) {
+      let items;
+      try { items = await loadItems(); } catch { failed = true; }
+      if (!active(request, query)) return;
+      const selected = document.activeElement;
+      const y = results.contains(selected) ? selected.getBoundingClientRect().top : null;
+      if (items) paintItems(items);
+      if (y !== null && selected.isConnected) view.scrollTop += selected.getBoundingClientRect().top - y;
+      const first = results.querySelector('section:not([hidden]) .f:not([hidden])');
+      spinner.hidden = Boolean(first);
+      if (first && selected === focusFrom) {
+        focusFrom = null;
+        first.focus({ preventScroll:true });
+        ensureVisible(first,true);
+      }
+      if (--pending || first) return;
       results.innerHTML = failed
         ? '<div class="empty"><b>Поиск временно недоступен</b><button type="button" class="btn f" tabindex="-1" data-k="search:retry" data-search-retry>Повторить</button></div>'
         : '<div class="empty"><b>Ничего не нашли</b><span>Попробуйте другое название.</span></div>';
+      if (document.activeElement === focusFrom) (results.querySelector('[data-search-retry]') || ai).focus({preventScroll:true});
     }
-    hookImages(results);
-    return Boolean(results.querySelector('.f'));
+    await Promise.all([
+      load(mediaSearch, (items) => { mediaItems = items; paint('media',cards(items)); updateOrder(); }),
+      load(async () => {
+        const items = await aoCall('search',query);
+        return (Array.isArray(items) ? items : []).filter(item => item.slug).map(aoCompactToTv);
+      }, (items) => { animeItems = items; paint('anime',cards(items)); updateOrder(); }),
+      load(() => peopleSearch(query), (items) => paint('people',personCards(items)))
+    ]);
   }
 
   function row(film, item, i) {
@@ -1041,7 +1112,7 @@ async function renderSearch(r, token) {
   };
 
   results.onclick = event => {
-    if (event.target.closest('[data-search-retry]')) { void run().then(found=>{if(found)openFirst();}); return; }
+    if (event.target.closest('[data-search-retry]')) { ai.focus({preventScroll:true}); void run(ai); return; }
     const button = event.target.closest('[data-google-index]');
     const item = button && googleSearchCache?.matches[Number(button.dataset.googleIndex)];
     if (item) go('details',{id:item.id});
@@ -1053,24 +1124,21 @@ async function renderSearch(r, token) {
     clearTimeout(searchT);
     ++searchSeq;
     resetGoogle();
-    if(q.value.trim().length>=2)searchT=setTimeout(()=>{if(alive(token))void run();},350);
-    else results.innerHTML='<div class="empty"><b>Что будем смотреть?</b><span>Введите название фильма или сериала.</span></div>';
+    if(q.value.trim().length>=2){results.innerHTML=waiting;searchT=setTimeout(()=>{if(alive(token))void run();},350);}
+    else results.innerHTML=needQuery;
   };
   q.setAttribute('enterkeyhint','search');
-  q.onkeydown=async event=>{
+  q.onkeydown=event=>{
     if(event.key!=='Enter'||event.isComposing)return;
     event.preventDefault();
     clearTimeout(searchT);
-    const found=await run();
-    if(!alive(token))return;
-    q.blur();
-    if(found)openFirst();else ai.focus({preventScroll:true});
+    void run(q);
   };
   const query=typeof r.query==='string'?r.query.trim():'';
   q.value=query;
   if(query.length>=2&&r.google&&google&&googleSearchCache?.query===query)paintGoogle(googleSearchCache,++searchSeq);
   else if(query.length>=2)await run();
-  if(alive(token))q.focus({preventScroll:true});
+  if(alive(token) && !view.contains(document.activeElement))q.focus({preventScroll:true});
 }
 
 function seasonsOf(d) {
@@ -1495,8 +1563,7 @@ document.addEventListener('click', async (e) => {
   if (el.dataset.tab) { stopImport(); const k = el.dataset.tab; if(k==='notifications'){go('notifications');return;} const top = ['home', 'mine', 'search', 'settings', 'tv', 'lists'].includes(k); topLevel(top ? k : 'section', top ? {} : { sec: k }); return; }
   if (el.classList.contains('card') && el.dataset.id) {
     const id=el.dataset.id,entry=S.history.find(h=>String(h.id)===id);
-    if(entry&&/^vk:-?\d+_\d+$/.test(id)){playVkTitle(entry,[],null,null,{id:id.slice(3)});return;}
-    if(entry&&/^rutube:[a-f\d]{32}$/i.test(id)){playRutubeTitle(entry,[],null,null,{id:id.slice(7),duration:entry.rutubeDuration||0});return;}
+    if (playSourceHistoryEntry(entry)) return;
     go('details', { id: mediaRouteId(id) }); return;
   }
   if (el.dataset.tmdbp) { go('person', { tmdb: +el.dataset.tmdbp }); return; }
@@ -1724,8 +1791,9 @@ window.lumaStart = () => {
   setTimeout(introFinish, 2900);
 };
 setTimeout(() => { if (!introStarted) window.lumaStart(); }, 4500);   // если оболочка не подала сигнал, стартуем сами
+document.addEventListener('DOMContentLoaded', window.lumaTakeLauncherLink, { once: true });
 setTimeout(() => show({ name: 'home' }).then(() => {
   homeReady = true; if (introStarted) introFinish();
-  try { const l = NATIVE && NATIVE.takeLink && NATIVE.takeLink(); if (l) { if (l.startsWith('t:')) window.lumaOpenTv(l.slice(2)); else { const [id, p] = l.slice(2).split(','); window.lumaOpen(id, p === '1'); } } } catch {}   // Luma запущена из лаунчера по ссылке
+  window.lumaTakeLauncherLink();
   feedPublish();
 }), 0);

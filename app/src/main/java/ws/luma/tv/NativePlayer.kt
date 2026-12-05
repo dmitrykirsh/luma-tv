@@ -18,16 +18,21 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.hls.HlsDataSourceFactory
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 
 /**
  * Нативный плеер (Media3/ExoPlayer) под прозрачным WebView: видео рисуется системой, а кнопки, список серий и меню
@@ -39,6 +44,12 @@ class NativePlayer(private val activity: Activity, private val root: FrameLayout
     private var view: PlayerView? = null
     private var gen = 0
     @Volatile private var subtitleShiftUs = 0L
+    private val reserveHttp by lazy {
+        OkHttpClient.Builder().connectTimeout(12, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
+    }
+    private val reservePlaylistHttp by lazy {
+        reserveHttp.newBuilder().callTimeout(2500, TimeUnit.MILLISECONDS).build()
+    }
 
     private val ticker = object : Runnable {
         override fun run() { push(); handler.postDelayed(this, 500) }
@@ -59,17 +70,27 @@ class NativePlayer(private val activity: Activity, private val root: FrameLayout
         return v
     }
 
-    /** json: { url, ua, referer, startMs, subs:[{url,name,lang}] } */
+    @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+    private fun reserveMediaSources(userAgent: String, referer: String): HlsMediaSource.Factory {
+        val headers = mapOf("Referer" to referer)
+        val segments = OkHttpDataSource.Factory(reserveHttp).setUserAgent(userAgent).setDefaultRequestProperties(headers)
+        val playlists = OkHttpDataSource.Factory(reservePlaylistHttp).setUserAgent(userAgent).setDefaultRequestProperties(headers)
+        // Let Media3 retry a stalled playlist promptly without limiting the episode segments.
+        return HlsMediaSource.Factory(HlsDataSourceFactory { type ->
+            (if (type == C.DATA_TYPE_MANIFEST) playlists else segments).createDataSource()
+        })
+    }
+
+    /** json: { url, ua, referer, startMs, animeReserve, subs:[{url,name,lang}] } */
+    @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
     fun start(json: String) {
         val o = JSONObject(json)
         stopInternal()
         subtitleShiftUs = (o.optDouble("subtitleShiftMs", 0.0).coerceIn(-30000.0, 30000.0) * 1000).toLong()
         val myGen = ++gen
-        val http = DefaultHttpDataSource.Factory()
-            .setUserAgent(o.optString("ua", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/130 Safari/537.36"))
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(12000).setReadTimeoutMs(20000)
-        o.optString("referer").takeIf { it.isNotEmpty() }?.let { http.setDefaultRequestProperties(mapOf("Referer" to it)) }
+        val userAgent = o.optString("ua", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/130 Safari/537.36")
+        val referer = o.optString("referer")
+        val animeReserve = o.optBoolean("animeReserve")
         val subs = ArrayList<MediaItem.SubtitleConfiguration>()
         val sa = o.optJSONArray("subs") ?: JSONArray()
         for (i in 0 until sa.length()) {
@@ -101,10 +122,22 @@ class NativePlayer(private val activity: Activity, private val root: FrameLayout
                 }
             }
         }
-        val p = ExoPlayer.Builder(activity, renderers).setMediaSourceFactory(DefaultMediaSourceFactory(PromoGuardFactory(http))).setLoadControl(load).build()
+        val mediaSources = if (animeReserve) {
+            reserveMediaSources(userAgent, referer)
+        } else {
+            val http = DefaultHttpDataSource.Factory().setUserAgent(userAgent).setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(12000).setReadTimeoutMs(20000)
+            if (referer.isNotEmpty()) http.setDefaultRequestProperties(mapOf("Referer" to referer))
+            DefaultMediaSourceFactory(PromoGuardFactory(http))
+        }
+        val p = ExoPlayer.Builder(activity, renderers).setMediaSourceFactory(mediaSources).setLoadControl(load).build()
         p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
             .setPreferredAudioLanguage("ru").setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()   // субтитры выключены, пока не выбрали
         p.addListener(object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                if (animeReserve && myGen == gen) js("window.npEvent?.('firstFrame')")
+            }
+
             override fun onPlaybackStateChanged(state: Int) {
                 if (myGen != gen) return
                 if (state == Player.STATE_ENDED) js("window.npEvent && window.npEvent('ended')")

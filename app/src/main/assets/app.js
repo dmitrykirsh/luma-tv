@@ -1101,7 +1101,8 @@ async function renderSearch(r, token) {
     ai.focus({preventScroll:true});
     results.innerHTML = '';
     message('Ждём ответ Google…');
-    const response = await google.request(query);
+    const hint = /(?:похож|подборк|список|посовет|порекоменду|фильмы|сериалы|аниме похож)/iu.test(query) ? ' Названия и годы выхода списком.' : ' Название и год выхода.';
+    const response = await google.request(query.length + hint.length <= 500 ? query + hint : query);
     if (!active(request,query)) return;
     requesting = false;
     ai.removeAttribute('aria-busy');

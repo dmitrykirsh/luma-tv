@@ -53,7 +53,7 @@ async function findTrailers(t) {
     const seen = new Map();
     await Promise.all(qs.map(async (q) => {
       try {
-        const r = await fetch(tvPx('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(q), '', '', true)); const j = await r.json();
+        const r = await fetch(tvPx('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(q), '', '', true), { signal: AbortSignal.timeout(6000) }); const j = await r.json();
         for (const v of j.results || []) { if (seen.has(v.id)) continue; const sc = trScore(t, { title: v.title, description: v.description, duration: v.duration }); if (sc) seen.set(v.id, { sc, item: { src: 'Rutube', id: v.id, title: v.title, thumb: v.thumbnail_url, backgroundEligible:TR_WORDS.test(v.title||'')&&freeRutubeVideo(v)&&!v.is_livestream, url: 'https://rutube.ru/play/embed/' + v.id + '?autoStart=1' } }); }
       } catch {}
     }));
@@ -409,8 +409,8 @@ const PANELS = {
       if(!/^\d{1,9}$/.test(id))throw Error('id');
       const r=await fetch(tvPx('https://shikimori.io/api/animes/'+id+'/roles','Luma/1.0','',true),{signal:AbortSignal.timeout(12000)});if(!r.ok)throw Error('http');const data=await r.json();if(!Array.isArray(data))throw Error('data');
       if(!DX||DX.token!==token||DX.tab!=='characters')return;
-      DX.characters=data.filter(x=>x.character?.id).map(x=>({id:x.character.id,name:x.character.russian||x.character.name,image:x.character.image?.preview?'https://shikimori.io'+x.character.image.preview:'',role:(x.roles||[]).includes('Main')?'Главный персонаж':'Персонаж'}));
-      p.innerHTML=DX.characters.length?'<div class="tv-detail-section"><span class="person-kicker">SHIKIMORI</span><h2>Персонажи</h2><small>'+DX.characters.length+' '+plural(DX.characters.length,'персонаж','персонажа','персонажей')+'</small></div><div class="tv-character-grid">'+DX.characters.map((x,i)=>`<button class="tv-character f" tabindex="-1" data-character="${i}" data-k="character:${i}"><span class="tv-character-art">${x.image?`<img loading="lazy" src="${esc(tvPx(x.image))}" alt="">`:''}</span><b>${esc(x.name||'Персонаж')}</b><small>${esc(x.role)}</small></button>`).join('')+'</div>':'<div class="empty">Персонажей пока нет</div>';
+      DX.characters=data.filter(x=>x.character?.id).map(x=>({id:x.character.id,name:x.character.russian||x.character.name,image:x.character.image?.preview&&!/\/assets\/globals\/missing_/i.test(x.character.image.preview)?'https://shikimori.io'+x.character.image.preview:'',role:(x.roles||[]).includes('Main')?'Главный персонаж':'Персонаж'}));
+      p.innerHTML=DX.characters.length?'<div class="tv-detail-section"><span class="person-kicker">SHIKIMORI</span><h2>Персонажи</h2><small>'+DX.characters.length+' '+plural(DX.characters.length,'персонаж','персонажа','персонажей')+'</small></div><div class="tv-character-grid">'+DX.characters.map((x,i)=>`<button class="tv-character f" tabindex="-1" data-character="${i}" data-k="character:${i}"><span class="tv-character-art"><span class="tv-character-placeholder">Нет изображения</span>${x.image?`<img loading="lazy" src="${esc(tvPx(x.image))}" alt="" onerror="this.remove()">`:''}</span><b>${esc(x.name||'Персонаж')}</b><small>${esc(x.role)}</small></button>`).join('')+'</div>':'<div class="empty">Персонажей пока нет</div>';
     }catch{if(DX&&DX.token===token&&DX.tab==='characters')p.innerHTML='<div class="empty">Не удалось загрузить персонажей Shikimori. Попробуйте позже.</div>';}
   },
   async franchise(p) {
@@ -513,12 +513,12 @@ const PANELS = {
     const { d, inf } = DX, tok = DX.token;
     if(d._ao){
       p.innerHTML='<div class="empty"><div class="spin"></div></div>';
-      let result;try{result=await aoCall('catalog',{page:1,limit:24,sort:'popular',genre:(inf.genre||[])[0]||''});}catch{result={error:'NETWORK'};}
+      let result;try{result=await aoCall('similar',d._ao.shikimori);}catch{result={error:'NETWORK'};}
       if(!DX||DX.token!==tok||DX.tab!=='more')return;
-      if(result?.error){p.innerHTML='<div class="empty"><b>Не удалось загрузить похожее аниме</b><button class="btn f" tabindex="-1" data-more-retry="1" data-k="more:retry">Повторить</button></div>';return;}
-      const norm=x=>String(x||'').trim().toLocaleLowerCase('ru-RU'),genres=new Set((inf.genre||[]).map(norm)),parts=new Set([d._ao.slug,...(d._ao.franchise?.nodes||[]).map(x=>x.slug)].filter(Boolean));
-      const items=(result?.items||[]).filter(x=>!parts.has(x.slug)).map((x,i)=>({x,i,overlap:(x.genres||[]).filter(g=>genres.has(norm(g))).length})).filter(x=>!genres.size||x.overlap>0).sort((a,b)=>b.overlap-a.overlap||a.i-b.i).map(({x})=>aoCompactToTv(x));
-      p.innerHTML=items.length?`<h3 class="ph3">Похожие по жанрам · AnimeOn</h3><p class="sub">Сначала тайтлы с большим числом общих жанров.</p><div class="track">${items.map(x=>cardHTML(x,'sm:'+x.id,{orig:true})).join('')}</div>`:'<div class="empty">Похожих аниме пока не найдено</div>';
+      if(result?.error && result.error!=='BAD_ID'){p.innerHTML='<div class="empty"><b>Не удалось загрузить похожее аниме</b><button class="btn f" tabindex="-1" data-more-retry="1" data-k="more:retry">Повторить</button></div>';return;}
+      const parts=new Set([d._ao.slug,...(d._ao.franchise?.nodes||[]).map(x=>x.slug)].filter(Boolean));
+      const items=(result?.items||[]).filter(x=>!parts.has(x.slug)).map(aoCompactToTv);
+      p.innerHTML=items.length?`<h3 class="ph3">Похожие аниме · Shikimori</h3><div class="track">${items.map(x=>cardHTML(x,'sm:'+x.id,{orig:true})).join('')}</div>`:'<div class="empty">Похожих аниме пока не найдено</div>';
       hookImages(p);return;
     }
     p.innerHTML = '<div id="partsWrap"></div><div id="simWrap"><div class="empty" style="padding:40px"><div class="spin"></div></div></div>';
@@ -627,7 +627,7 @@ window.RENDER.details = renderDetails2;
 
 async function openTvCharacter(index) {
   const item=DX?.characters?.[index];if(!item)return;const key=String(item.id);
-  dlg(`<div class="tv-character-detail" data-character-detail="${esc(key)}"><div class="tv-character-detail-art">${item.image?`<img src="${esc(tvPx(item.image.replace('/preview/','/original/')))}" alt="">`:''}</div><div class="tv-character-main"><div class="tv-character-header"><p class="tv-character-label">ПЕРСОНАЖ · SHIKIMORI</p><h2>${esc(item.name||'Персонаж')}</h2></div><div class="tv-character-desc f" tabindex="-1" data-k="character:description">Загружаем описание…</div><div class="tv-character-footer"><span>Описание может содержать спойлеры<br><i class="tv-character-scroll-hint" hidden>↑↓ Прокрутить описание</i></span><button class="btn f" tabindex="-1" data-character-close="1" data-k="character:close">Закрыть</button></div></div></div>`);
+  dlg(`<div class="tv-character-detail" data-character-detail="${esc(key)}"><div class="tv-character-detail-art"><span class="tv-character-placeholder">Нет изображения</span>${item.image?`<img src="${esc(tvPx(item.image.replace('/preview/','/original/')))}" alt="" onerror="this.remove()">`:''}</div><div class="tv-character-main"><div class="tv-character-header"><p class="tv-character-label">ПЕРСОНАЖ · SHIKIMORI</p><h2>${esc(item.name||'Персонаж')}</h2></div><div class="tv-character-desc f" tabindex="-1" data-k="character:description">Загружаем описание…</div><div class="tv-character-footer"><span>Описание может содержать спойлеры<br><i class="tv-character-scroll-hint" hidden>↑↓ Прокрутить описание</i></span><button class="btn f" tabindex="-1" data-character-close="1" data-k="character:close">Закрыть</button></div></div></div>`);
   $('#modal').dataset.returnCharacter=String(index);
   $('[data-character-close]')?.focus({preventScroll:true});
   try {const r=await fetch(tvPx('https://shikimori.io/api/characters/'+encodeURIComponent(key),'Luma/1.0','',true),{signal:AbortSignal.timeout(12000)});if(!r.ok)throw Error('http');const x=await r.json(),root=$('[data-character-detail="'+key+'"]');if(!root||$('#modal').classList.contains('hidden'))return;const parsed=new DOMParser().parseFromString(x.description_html||x.description||'','text/html');parsed.querySelectorAll('.b-spoiler_block,.b-spoiler').forEach(y=>y.remove());parsed.querySelectorAll('br').forEach(y=>y.replaceWith('\n'));const text=parsed.body.textContent.trim(),desc=$('.tv-character-desc',root);desc.textContent=text||'Описание пока недоступно.';$('.tv-character-scroll-hint',root).hidden=desc.scrollHeight<=desc.clientHeight+1;}catch{const root=$('[data-character-detail="'+key+'"]');if(root)$('.tv-character-desc',root).textContent='Описание сейчас недоступно.';}

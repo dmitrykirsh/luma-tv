@@ -312,7 +312,10 @@ class MainActivity : Activity() {
                     val port = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
                     val helper = java.io.File(applicationInfo.nativeLibraryDir, "liblumayoutubeproxy.so")
                     val args = listOf(helper.absolutePath, "-i", "127.0.0.1", "-p", port.toString(), "-d1", "-d3+s", "-s6+s", "-d9+s", "-s12+s", "-d15+s", "-s20+s", "-d25+s", "-s30+s", "-d35+s", "-r1+s", "-S", "-a1", "-At,r,s,c", "-d1", "-d3+s", "-s6+s", "-d9+s", "-s12+s", "-d15+s", "-s20+s", "-d25+s", "-s30+s", "-d35+s", "-S", "-a1")
-                    val process = ProcessBuilder(args).redirectErrorStream(true).redirectOutput(java.io.File(cacheDir, "youtube-proxy.log")).start()
+                    val processBuilder = ProcessBuilder(args).redirectErrorStream(true)
+                    val process = if (android.os.Build.VERSION.SDK_INT >= 26) processBuilder.redirectOutput(java.io.File(cacheDir, "youtube-proxy.log")).start() else processBuilder.start().also { child ->
+                        Thread { try { child.inputStream.use { input -> java.io.File(cacheDir, "youtube-proxy.log").outputStream().use { output -> input.copyTo(output) } } } catch (_: Exception) {} }.start()
+                    }
                     synchronized(youtubeProxyLock) { if (generation != youtubeProxyGeneration) { process.destroy(); return@Thread }; youtubeProxy = process }
                     var available = false
                     for (attempt in 0 until 20) { try { java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", port), 200) }; available = true; break } catch (_: Exception) { Thread.sleep(100) } }
@@ -349,7 +352,7 @@ class MainActivity : Activity() {
                 try {
                     val f = java.io.File(cacheDir, "updates/luma-tv-update.apk")
                     net.download(url, f) { p -> js("window.lumaUpdateState && window.lumaUpdateState({state:'downloading',pct:$p})") }
-                    if (!packageManager.canRequestPackageInstalls()) {
+                    if (android.os.Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
                         js("window.lumaUpdateState && window.lumaUpdateState({state:'needperm'})")
                         runOnUiThread { try { startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, android.net.Uri.parse("package:$packageName"))) } catch (_: Exception) {} }
                         return@Thread

@@ -88,7 +88,7 @@ test('typing can rank exact AnimeOn results ahead of TMDB without moving input f
   ]);
   await flush();
   assert.deepEqual(ui.ids(),['tmdb:tv:9','tmdb:movie:4']);
-  ui.complete('anime','Моя серия',[{id:'ao:series',slug:'series',name:'Моя серия',year:2016}]);
+  ui.complete('anime','Моя серия',[{id:'ao:series',slug:'series',name:'Моя серия',year:2016,type:7}]);
   ui.complete('people','Моя серия',[]);
   await flush();
   assert.deepEqual(ui.ids(),['ao:series','tmdb:movie:4']);

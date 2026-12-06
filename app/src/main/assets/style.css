@@ -878,3 +878,11 @@ body.pclk-always .np-osd .pclk, body.pclk-always #tvOsd .pclk{display:none}
 .tv-channels-page .tv-catalog-toolbar{align-items:center}.tv-channels-page .tv-channel-search{min-width:180px;max-width:300px}.tv-channels-page .fcount{margin-left:auto}.tv-guide-page .tvg-time-actions .chip:focus{outline:3px solid #ff5d83;outline-offset:2px}
 
 .tv-world-page .tv-channel-search{flex:1;min-width:260px;max-width:650px}.tv-world-page .tv-catalog-toolbar{align-items:center}.tv-world-page .wgrid{gap:14px}.tv-world-page .wc{border:1px solid #ffffff1a;border-radius:16px;background:#191a21}.tv-world-page .wc:focus{outline:3px solid #ff5d83;outline-offset:2px}.tv-sync-page .sy{padding-top:0;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px}.tv-sync-page .sy-code,.tv-sync-page .sy-pc{padding:28px;border:1px solid #ffffff1a;border-radius:20px;background:#191a21}.tv-sync-page .sy-code>b.big{font-size:84px}.tv-sync-page .sy-code>p,.tv-sync-page .sy-pc>p{font-size:20px;line-height:1.45}.tv-sync-page .sy-st{font-size:19px}.tv-import-page .imp{padding-top:0}.tv-import-page .imp ol{border:1px solid #ffffff1a;border-radius:20px;background:#191a21;padding:28px 28px 28px 58px}
+
+.tv-character{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start}
+.tv-character-art,.tv-character-detail-art{position:relative;background:#1a171d url("character-missing.png") center/cover no-repeat}
+.tv-character-placeholder{position:absolute;bottom:8px;left:8px;right:8px;text-align:center;padding:5px;color:#f2dce2;background:#101116cc;border-radius:5px;font-size:14px}
+.tv-character-art img,.tv-character-detail-art img{position:relative;z-index:1}
+.tv-character-detail-art{min-height:300px;border-radius:14px;overflow:hidden}
+
+.tv-character-art img{transform:scale(1.035)}

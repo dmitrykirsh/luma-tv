@@ -109,7 +109,7 @@ async function playItemNative(d, seasons, season, episode, opts = {}) {
   const urls = []; try { if (src.dash && NATIVE.npVp9 && NATIVE.npVp9()) urls.push(src.dash); if (src.dasha && NATIVE.npAv1 && NATIVE.npAv1()) urls.push(src.dasha); } catch {}
   if (src.hls) urls.push(src.hls);
   if (!urls.length) { npFail('Формат видео не поддерживается телевизором'); return; }
-  NATIVE.npStart(JSON.stringify({subtitleShiftMs:npSubShift*1000, url: urls[0], urls, ua: NP_UA, referer: 'https://liftw.ws/', startMs: resume ? Math.floor(resume.t * 1000) : 0, subs }));
+  NATIVE.npStart(JSON.stringify({subtitleShiftMs:npSubShift*1000, url: urls[0], urls, liftGuard: true, ua: NP_UA, referer: 'https://liftw.ws/', startMs: resume ? Math.floor(resume.t * 1000) : 0, subs }));
   renderNpButtons();
 }
 function npFail(msg) {
@@ -173,7 +173,8 @@ window.npEvent = (ev, msg) => {
   if (!NP.on) return;
   if (ev === 'ready') { $('#np .np-load').classList.add('hidden'); if (NP.aoAudioIndex != null) npApplyAoAudio(); npApplyPrefs(); }
   else if (ev === 'ended') { if (NP.key) { storeProgress(NP.key, 1e9, 1e9); NP.finishedKey=NP.key; } if (npHasNext()) npOfferNext(); else npClose(); }
-  else if (ev === 'promo') { if (Date.now() - (NP.promoAt || 0) > 30000) { NP.promoAt = Date.now(); toast('В потоке реклама сайта: ждём чистое видео'); } }
+  else if (ev === 'promo' || ev === 'promoRetry') { if (Date.now() - (NP.promoAt || 0) > 30000) { NP.promoAt = Date.now(); toast('Источник временно отдаёт рекламу. Ищем чистый поток…'); } }
+  else if (ev === 'promoVerificationError') { toast('Не удалось проверить этот поток.'); npClose(); }
   else if (ev === 'fallback') toast('Видео 1080p не запустилось, включаем обычный поток')
   else if (ev === 'error') npFail('Ошибка воспроизведения' + (msg ? ' (' + msg + ')' : ''));
   else if (ev === 'tracks') { if (NP.aoAudioIndex != null) npApplyAoAudio(); npApplyPrefs(); if (NP.menu) { const focused=document.activeElement?.closest?.('#npMenu') ? document.activeElement.dataset.k : null; renderNpMenu(false); if(focused)$$('#npMenu .f').find(x=>x.dataset.k===focused)?.focus({preventScroll:true}); } }
@@ -324,13 +325,13 @@ function renderNpButtons() {
     <span class="npsp"></span>
     ${ep ? '<button class="npb txt f" tabindex="-1" data-np="eps" data-k="npb:eps">Серии</button>' : ''}
     ${NP.rutube && NP.key ? '<button class="npb txt f" tabindex="-1" data-np="rtchoices" data-k="npb:rt">Варианты</button>' : ''}
-    <button class="npb txt f" tabindex="-1" data-np="audio" data-k="npb:a">Звук</button>
+    <button class="npb txt f" tabindex="-1" data-np="audio" data-k="npb:a">Звук</button><button class="npb txt f" tabindex="-1" data-np="processing" data-k="npb:processing">Динамика</button>
     <button class="npb txt f" tabindex="-1" data-np="subs" data-k="npb:s">Субтитры</button>
     <button class="npb txt f" tabindex="-1" data-np="quality" data-k="npb:q">Качество</button>
     <button class="npb txt f" tabindex="-1" data-np="sleep" data-k="npb:sleep">Сон${npSleepDeadline?' · '+Math.max(1,Math.ceil((npSleepDeadline-Date.now())/60000))+' мин':''}</button>
     <button class="npb txt f" tabindex="-1" data-np="speed" data-k="npb:sp">Скорость</button>`;
 }
-function npShow(preserveSubShift=false) { if ($('#np').classList.contains('hidden')) NP.returnFocus=document.activeElement?.dataset?.k||''; NP.finishedKey=''; if(preserveSubShift)npDrawCue('');else npResetExternalSub(); NP.src=null; window.pauseDetailBackground?.(); $('#np').classList.remove('hidden'); $('#np .np-pause')?.classList.add('hidden'); document.body.classList.add('np'); npApplySubSize(); npSubLast = null; window.npCue(''); }
+function npShow(preserveSubShift=false) { NATIVE.npCmd('cinemaNight',npPrefs().cinemaNight?1:0); NATIVE.npCmd('cinemaBoost',Number(npPrefs().cinemaBoost)||1); if ($('#np').classList.contains('hidden')) NP.returnFocus=document.activeElement?.dataset?.k||''; NP.finishedKey=''; if(preserveSubShift)npDrawCue('');else npResetExternalSub(); NP.src=null; window.pauseDetailBackground?.(); $('#np').classList.remove('hidden'); $('#np .np-pause')?.classList.add('hidden'); document.body.classList.add('np'); npApplySubSize(); npSubLast = null; window.npCue(''); }
 function npOsd(ms = 4000) { tick(); npPaintChips();
   const o = $('#np .np-osd'); if (!o) return;
   o.classList.remove('hidden'); clearTimeout(NP.osdT);
@@ -370,6 +371,8 @@ function renderNpMenu(focusCur) {
     title = 'Звук';
     const list = (tr.audio || []).slice().sort((a, b) => a.i - b.i);
     html = list.length ? list.map((a) => row(npAudioName(a), a.sel, `data-nsel="audio" data-g="${a.g}" data-t="${a.t}" data-pref="${esc(npAudioName(a))}"`, a.ch > 2 ? '5.1' : '')).join('') : '<div class="nm-e">Дорожек нет</div>';
+  } else if (NP.menu === 'processing') {
+    title='Динамика звука'; html=row('Выравнивание громкости',!!npPrefs().cinemaNight,`data-nnight="${npPrefs().cinemaNight ? 0 : 1}" role="switch" aria-checked="${!!npPrefs().cinemaNight}"`,'Делает тихие и громкие моменты ближе по уровню')+'<h4 class="nm-h">Усиление</h4>'+[100,125,150,175,200].map(v=>row(v+'%',(Number(npPrefs().cinemaBoost)||1)*100===v,`data-nboost="${v}"`)).join('');
   } else if (NP.menu === 'subs') {
     title = 'Субтитры';
     const list = tr.text || [];
@@ -416,7 +419,7 @@ document.addEventListener('click', (e) => {
     else if (a === 'prev') npNext(-1);
     else if (a === 'skip') npDoSkip();
     else if (a === 'rtchoices') chooseRutube(NP.d,NP.seasons,NP.season,NP.episode);
-    else if (['eps', 'audio', 'subs', 'quality', 'sleep', 'speed'].includes(a)) openNpMenu(a);
+    else if (['eps', 'audio', 'processing', 'subs', 'quality', 'sleep', 'speed'].includes(a)) openNpMenu(a);
     return;
   }
   if(el.dataset.kodikvoice && NP.kodik){const voice=el.dataset.kodikvoice,d=NP.d,seasons=NP.seasons,season=NP.season,episode=NP.episode,restoreState=npPlaybackState();tvAoWatchPrefSet(d,{mode:'reserve',voice});closeNpMenu(true);npClose(true);playAnimeReserve(d,seasons,season,episode,{voice,restoreState});return;}
@@ -424,6 +427,8 @@ document.addEventListener('click', (e) => {
   if (el.dataset.aovoice && NP.d?._ao) { const voice=el.dataset.aovoice,restoreState=npPlaybackState(); npRememberPosition(); closeNpMenu(true); playAnimeOn(NP.d,NP.seasons,NP.season,NP.episode,{voice,restoreState}); return; }
   if (el.dataset.ntorrindex !== undefined && NP.torr?.files) { const index=Number(el.dataset.ntorrindex);if(Number.isInteger(index)&&index>=0&&index<NP.torr.files.length){closeNpMenu(true);window.npTorrPlayAt?.(index);}return; }
   if (el.dataset.nshift) { npSubShift=el.dataset.nshift==='reset'?0:Math.max(-30,Math.min(30,npSubShift+Number(el.dataset.nshift)));NATIVE.npCmd('subtitleShift',npSubShift*1000);const key=el.dataset.nshift;renderNpMenu(false);$(`[data-nshift="${key}"]`)?.focus({preventScroll:true});return; }
+  if(el.dataset.nnight!==undefined){npPrefs().cinemaNight=el.dataset.nnight==='1';NATIVE.npCmd('cinemaNight',npPrefs().cinemaNight?1:0);save();renderNpMenu(false);$('[data-nnight]')?.focus({preventScroll:true});return;}
+  if(el.dataset.nboost!==undefined){npPrefs().cinemaBoost=Number(el.dataset.nboost)/100;NATIVE.npCmd('cinemaBoost',npPrefs().cinemaBoost);save();renderNpMenu(false);$(`[data-nboost="${el.dataset.nboost}"]`)?.focus({preventScroll:true});return;}
   if (el.dataset.nsize) { npPrefs().subSize = el.dataset.nsize; save(); npApplySubSize(); renderNpMenu(false); $(`.nm-r[data-nsize="${el.dataset.nsize}"]`)?.focus({ preventScroll: true }); return; }
   if (el.dataset.nsel) {
     NATIVE.npSelect(el.dataset.nsel, +el.dataset.g, +el.dataset.t);

@@ -77,7 +77,7 @@ class Torrent(private val activity: Activity, private val net: NetProxy, private
                 val f = File(activity.cacheDir, "updates/torrserve-install.apk")
                 js("window.lumaTorrState && window.lumaTorrState({state:'downloading',pct:0})")
                 net.download(url, f) { p -> js("window.lumaTorrState && window.lumaTorrState({state:'downloading',pct:$p})") }
-                if (!activity.packageManager.canRequestPackageInstalls()) {
+                if (android.os.Build.VERSION.SDK_INT >= 26 && !activity.packageManager.canRequestPackageInstalls()) {
                     js("window.lumaTorrState && window.lumaTorrState({state:'needperm'})")
                     activity.runOnUiThread {
                         try { activity.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + activity.packageName))) } catch (_: Exception) {}

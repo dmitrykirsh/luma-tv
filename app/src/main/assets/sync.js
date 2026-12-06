@@ -39,7 +39,7 @@ const syState = () => {
   let animeonVersion=0;try{animeonVersion=Number(JSON.parse(aoSecretCache||'{}').updatedAt)||0;}catch{}
   return JSON.stringify([
     S.history, S.favs, ordered(S.progress), ordered(S.seen),
-    ordered(tvX().watchPrefs), ordered(tvX().sportFollows), ordered(tvX().sportReminders), ordered(tvX().sourceHistory), ordered(tvX().done),
+    ordered(tvX().watchPrefs), ordered(tvX().playerVoicePrefs), ordered(tvX().trackedPremieres), ordered(tvX().sportFollows), ordered(tvX().sportReminders), ordered(tvX().sourceHistory), ordered(tvX().done),
     animeonVersion,
     ordered(tvX().tvEpgLinks || {}).map(([id,link])=>[id,link?.id||'',Number(link?.ts||0)]),
     (tvX().tvFav || []).slice().sort(), ordered(tvX().tvFavMeta), ordered(tvX().tvStats),
@@ -166,9 +166,10 @@ window.lumaDriveRemote = (json) => {
   let r; try { r = JSON.parse(json); } catch { driveFinish('FORMAT'); return; }
   if (!r?.ok) { driveFinish(r?.error || 'NETWORK'); return; }
   if (Object.hasOwn(r,'data')) {
+    const before = syState();
     try { const o = JSON.parse(r.data); if (o?.secrets) delete o.secrets.google; mergeBackup(o); }
     catch { driveFinish('FORMAT'); return; }
-    refreshUi();
+    if (syState() !== before) refreshUi();
   }
   try { const o = JSON.parse(exportJson()); o.secrets = syncSecrets(false); delete o.sync; NATIVE.driveUpload(JSON.stringify(o)); } catch { driveFinish('NETWORK'); }
 };
@@ -184,7 +185,7 @@ function driveFinish(err) {
   DR.busy = false;
   DR.msg = err ? ({ NO_AUTH: 'Сессия истекла, войдите заново.', NETWORK: 'Нет связи с Google.', FORMAT: 'Не удалось прочитать копию Luma на Google Диске.' }[err] || 'Не получилось синхронизировать.') : 'Готово · ' + new Date().toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
   renderDriveBox();
-  if (!err) { refreshUi(); toastSync('Синхронизация завершена'); }
+  if (!err) toastSync('Синхронизация завершена');
 }
 let driveLastAuto = 0;
 function driveAutoSync() {

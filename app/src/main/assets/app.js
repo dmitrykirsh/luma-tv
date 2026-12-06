@@ -1012,8 +1012,10 @@ async function renderSearch(r, token) {
       (person.photo ? '<img loading="lazy" src="' + esc(person.photo) + '" alt="">' : '<span>' + esc((person.name || '?')[0]) + '</span>') +
       '</div><b>' + esc(person.name) + '</b>' + (person.dept ? '<small>' + esc(person.dept) + '</small>' : '') + '</div>').join('');
     let mediaItems = [], animeItems = [], pending = 3, failed = false;
-    const matchAnime = (item) => item.type === 7 && animeItems.some(anime =>
-      anime.year === item.year && key(anime.name).startsWith(key(item.name)));
+    const matchAnime = item => [6,7].includes(item.type) && animeItems.some(anime =>
+      item.year && Number(anime.year) === Number(item.year) && anime.type === item.type &&
+      [item.name,item.origin_name].map(key).filter(Boolean).some(name =>
+        [anime.name,anime.origin_name].map(key).filter(Boolean).includes(name)));
     function updateOrder() {
       const selected = document.activeElement;
       const duplicates = new Set(mediaItems.filter(matchAnime).map(item => String(item.id)));
@@ -1105,6 +1107,17 @@ async function renderSearch(r, token) {
     ai.removeAttribute('aria-busy');
     const films = Array.isArray(response?.films) ? response.films.filter(film => typeof film?.title === 'string' &&
       Number.isInteger(film.year) && film.year >= 1888 && film.year <= 2100 && typeof film.description === 'string' && film.description.trim()).slice(0,12) : [];
+    if (!films.length && Array.isArray(response?.candidates) && response.candidates.length) {
+      message('Подбираем карточки…');
+      const sources = {tmdb,tmdbCard,search,anime:title => aoCall('search',title),animeCard:aoCompactToTv};
+      const matches = await google.matchCandidates(response.candidates.slice(0,8), query, sources);
+      if (!active(request,query)) return;
+      if (matches.length) {
+        const label = response.source === 'results' ? 'По результатам поиска Google' : 'По ответу Google';
+        googleSearchCache = {query, films:matches.map(item => ({title:item.name,year:item.year||'',description:label})), matches};
+        message(''); paintGoogle(googleSearchCache,request); return;
+      }
+    }
     if (!films.length) { message(google.messages[response?.error] || google.messages.NO_FILMS); return; }
     message('');
     googleSearchCache = {query, films, matches:[]};
@@ -1202,7 +1215,7 @@ async function tmdbTitleInfo(identity) {
   const card = tmdbCard(x,kind);
   if (!card) throw new Error('TMDB title unavailable');
   let overview = x.overview;
-  if (!overview) { try { overview = (await tmdb('/' + kind + '/' + id,{language:'en-US'})).overview; } catch {} }
+  if (!overview) { try { const fallback = await tmdb('/' + kind + '/' + id,{language:'en-US'}); if (Number(fallback.id) === Number(id)) overview = fallback.overview; } catch {} }
   const credit = p => ({id:p.id, tmdb:true, name:p.name || p.original_name, avatar_url:p.profile_path ? TMI(p.profile_path,'w185') : '', characters:p.character ? [p.character] : [...new Set((p.roles || []).map(r => r.character).filter(Boolean))].slice(0,2)});
   const actors = (x.aggregate_credits?.cast || x.credits?.cast || []).filter(p => p.id).map(credit);
   const directors = [...new Map((x.aggregate_credits?.crew || x.credits?.crew || []).filter(p => p.id && (p.job === 'Director' || p.jobs?.some(j => j.job === 'Director'))).map(p => [p.id,credit(p)])).values()];
@@ -1344,7 +1357,10 @@ async function tmFindRaw(d) {
   const year = Number(d.year);
   const releaseYear = Number(String(x.first_air_date || x.release_date || '').slice(0, 4));
   const sameTitle = names.some(name => nrm(name) && [x.name,x.original_name,x.title,x.original_title].some(title => nrm(title) === nrm(name)));
-  const safeOverview = !anime && year && Math.abs(year - releaseYear) <= 1 && sameTitle ? String(x.overview || '').trim() : '';
+  let safeOverview = !anime && x.id === Number(found.id) && year && Math.abs(year - releaseYear) <= 1 && sameTitle ? String(x.overview || '').trim() : '';
+  if (!safeOverview && !anime && x.id === Number(found.id) && year && Math.abs(year - releaseYear) <= 1 && sameTitle) {
+    try { const fallback = await tmdb('/' + kind + '/' + found.id, {language:'en-US'}); if (Number(fallback.id) === Number(found.id)) safeOverview = String(fallback.overview || '').trim(); } catch {}
+  }
   const art = tmdbArt(x, kind, safeOverview);
   if (!anime && x.id === Number(found.id) && year > 0 && releaseYear === year && sameTitle &&
       /^\/[a-z\d_-]+\.(?:jpe?g|png|webp)$/i.test(x.poster_path || '')) art.exactTitlePoster = x.poster_path;

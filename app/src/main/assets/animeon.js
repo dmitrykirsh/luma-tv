@@ -202,6 +202,16 @@ function initAnimeon({ ipcMain, getStore, saveStore }) {
       return ((r && r.results) || []).slice().sort((a, b) => searchRank(b, query) - searchRank(a, query)).slice(0, 8).map(compact).filter((x) => x.slug);
     } catch { return []; }
   });
+  ipcMain.handle('animeon:similar', async (_e,id) => {
+    if(!/^\d{1,9}$/.test(String(id||'')))return {items:[],error:'BAD_ID'};
+    try {
+      const response=await fetch(tvPx('https://shikimori.io/api/animes/'+id+'/similar','Luma/1.0','',true),{signal:AbortSignal.timeout(12000)});
+      if(!response.ok)throw Error('Shikimori');const data=await response.json();if(!Array.isArray(data))throw Error('invalid');
+      const candidates=data.filter(x=>/^\d{1,9}$/.test(String(x.id))&&['released','ongoing'].includes(x.status)).slice(0,24),result=new Array(candidates.length);let next=0;
+      await Promise.all(Array.from({length:Math.min(4,candidates.length)},async()=>{while(next<candidates.length){const i=next++,item=candidates[i];for(const q of [...new Set([item.russian,item.name].filter(Boolean))]){try{const data=await aget('/api/search?q='+encodeURIComponent(q),60000),matches=(data.results||[]).filter(x=>!x.disabled&&String(x.shikimori_id)===String(item.id));if(matches.length===1){result[i]=compact(matches[0]);break;}}catch{}}}}));
+      return {items:result.filter(x=>x?.slug).slice(0,16)};
+    } catch{return {items:[],error:'NETWORK'};}
+  });
   ipcMain.handle('animeon:random', async () => {
     try { const result=await aget('/api/anime/random', 0); return result?.anime_url && !result.disabled ? compact(result) : null; }
     catch { return null; }
@@ -249,20 +259,32 @@ function initAnimeon({ ipcMain, getStore, saveStore }) {
   ipcMain.handle('animeon:catalog', async (_e, q) => {
     try {
       const page = Math.max(1, Number(q?.page) || 1), limit = Math.min(48, Math.max(8, Number(q?.limit) || 24));
-      if (q?.feed === 'new') {
-        // Недавние завершённые релизы по популярности; текущие онгоинги остаются в отдельной ленте.
-        const chunks = await Promise.all([1,2,3,4].map(n => aget(`/api/anime?page=${n}&limit=48&sort=popular&status=released`, 120000)));
-        const year = new Date().getFullYear();
-        const items = chunks.flatMap(x => x?.items || []).map(compact).filter(x => x.slug && x.status === 'released' && x.year >= year-1 && x.year <= year);
-        return {items:items.slice((page-1)*limit,page*limit), page, total:items.length};
+      if (q?.feed === 'top100') {
+        const remaining = Math.max(0, 100 - (page - 1) * limit);
+        if (!remaining) return { items: [], page, total: 100 };
+        const params = new URLSearchParams({ page:String(page), limit:String(limit), sort:'rating', order:'desc' });
+        const result = await aget('/api/anime?' + params, 120000);
+        return { items:(result.items || []).slice(0, remaining).map(compact).filter(x=>x.slug), page, total:Math.min(100, Number(result.total_count) || 100) };
+      }
+      if (q?.feed === 'new' || q?.feed === 'ongoingCurrent') {
+        const year = String(new Date().getFullYear());
+        const params = new URLSearchParams({page:String(page),limit:String(limit),sort:'votes',year_from:year,year_to:year});
+        if (q.feed === 'ongoingCurrent') params.set('status','ongoing');
+        const result=await aget('/api/anime?' + params,120000);
+        return {items:(result.items||[]).map(compact).filter(x=>x.slug),page,total:Number(result.total_count)||0};
       }
       if (q?.feed === 'recent') {
-        const result = await aget('/api/anime/schedule/recent', 120000);
-        const unique = [...new Map((Array.isArray(result) ? result : []).filter(x => x.anime_url).map(x => [x.anime_url, x])).values()];
-        const items = unique.slice((page-1)*limit, page*limit).map(x => ({...compact({...x, poster:x.poster_url}), episode:x.episode, releasedAt:x.released_at}));
-        return {items, page, total:unique.length};
+        // AnimeOn's home shelf uses ongoing titles ordered by audience votes.
+        const params = new URLSearchParams({page:String(page),limit:String(limit),sort:'votes',status:'ongoing'});
+        const result = await aget('/api/anime?' + params, 120000);
+        return {items:(result.items || []).map(compact).filter(x=>x.slug),page,total:Number(result.total_count)||0};
       }
-      const sort = ['popular', 'rating', 'year'].includes(q?.sort) ? q.sort : 'popular';
+      if (q?.feed === 'alltime') {
+        const params = new URLSearchParams({page:String(page),limit:String(limit),sort:'votes'});
+        const result = await aget('/api/anime?' + params, 120000);
+        return {items:(result.items || []).map(compact).filter(x=>x.slug),page,total:Number(result.total_count)||0};
+      }
+      const sort = ['popular', 'rating', 'year', 'votes'].includes(q?.sort) ? q.sort : 'popular';
       const p = new URLSearchParams({ page: String(page), limit: String(limit), sort });
       if (sort === 'rating') p.set('order', 'desc');
       if (q?.genre) p.set('genre', String(q.genre));
@@ -326,11 +348,11 @@ async function tvAnimeRank(sort,page=1){
   const out=new Array(valid.length);let cursor=0;await Promise.all(Array.from({length:Math.min(4,valid.length)},async()=>{while(cursor<valid.length){const i=cursor++;out[i]=await tvAnimeRankMatch(valid[i]).catch(()=>null);}}));return out.filter(Boolean).map(x=>sort==='imdb'?{...x,kp_rating:0}:x);
 }
 async function renderAnimeHome(t) {
-  const feeds=[['aoOngoing','Онгоинги',{status:'ongoing'}],['aoNew','Недавние завершённые релизы',{feed:'new'}],['aoRecent','Новые серии',{feed:'recent'}],['aoPopular','Популярное',{sort:'popular'}]];
+  const feeds=[['aoOngoing','Онгоинги',{feed:'ongoingCurrent'}],['aoNew','Популярные новинки',{feed:'new'}],['aoRecent','Новые серии',{feed:'recent'}],['aoPopular','Популярное за всё время',{feed:'alltime'}],['aoTop100','Топ-100 AnimeOn',{feed:'top100'}]];
   view.innerHTML='<div class="page tv-catalog-page tv-flat-catalog">'+tvUtilityHeader('Аниме')+'<div class="chips filters tv-catalog-toolbar">'+tvAnimeCatalogProviders('animeon')+'<button class="chip fl f" tabindex="-1" data-aogenres="1" data-k="ao:genres">Жанры ▾</button><button class="chip fl f" tabindex="-1" data-aocollections="1" data-k="ao:collections">Подборки сообщества</button><button class="chip fl f" tabindex="-1" data-aorandom="1" data-k="ao:random">Случайное аниме</button></div><div id="aoHomeRows">'+feeds.map(([id,title])=>section(id,title).replace('</h2>', '</h2><button class="chip f" tabindex="-1" data-aofeed="'+id+'" data-k="list:'+id+'">Все ›</button>')).join('')+[['aoKp','Кинопоиску','kp'],['aoImdb','IMDb','imdb']].map(([id,title,sort])=>section(id,'Лучшее по '+title).replace('</h2>','</h2><button class="chip f" tabindex="-1" data-aorank="'+sort+'" data-k="rank:'+sort+'">Все ›</button>')).join('')+'</div></div>';
   const results=await Promise.all(feeds.map(([, , q])=>aoCall('catalog',{...q,limit:24}).catch(()=>({items:[]}))));
   if(!alive(t))return;
-  results.forEach((r,i)=>fillRail(feeds[i][0],(r.items||[]).map(aoCompactToTv).filter(tvReleasedPoster)));
+  results.forEach((r,i)=>fillRail(feeds[i][0],(r.items||[]).map(aoCompactToTv).filter((item)=>feeds[i][0]==='aoTop100' || tvReleasedPoster(item))));
   for(const [id,sort] of [['aoKp','kp'],['aoImdb','imdb']])tvAnimeRank(sort).then(items=>{if(alive(t))fillRail(id,items);}).catch(()=>{if(alive(t))document.getElementById(id)?.remove();});
   if(results.every(r => !r.items?.some(it => tvReleasedPoster(aoCompactToTv(it))))) $('#aoHomeRows')?.insertAdjacentHTML('afterbegin','<div class="empty"><b>AnimeOn временно недоступен</b><span>Проверьте подключение к интернету.</span><button class="btn f" tabindex="-1" data-aoretry="1" data-k="ao:retry">Повторить</button></div>');
 }
@@ -346,11 +368,11 @@ let aoGenreOptions=[],aoGenreSelected=new Set(),aoGenreKind='anime';
 async function tvChooseAnimeGenres(kind='anime'){
  aoGenreKind=kind;const returnKey=document.activeElement?.dataset.k||'',selected=String(route.genre||'').split(',').filter(Boolean);aoGenreSelected=new Set(selected);dlg('<h3>'+(kind==='anime'?'Жанры аниме':'Жанры')+'</h3><p class="sub">Выберите один или несколько жанров.</p><div class="ao-genre-options" id="aoGenreOptions"><div class="spin"></div></div><div class="ao-genre-actions"><button class="btn f" tabindex="-1" data-ag-clear="1" data-k="ag:clear">Сбросить</button><button class="btn f" tabindex="-1" data-ag-cancel="1" data-k="ag:cancel">Отмена</button><button class="btn primary f" tabindex="-1" data-ag-apply="1" data-k="ag:apply">Показать</button></div>');$('#modal').dataset.returnGenre=returnKey;const actions=$('.ao-genre-actions');actions.onkeydown=e=>{if(e.key!=='ArrowLeft'&&e.key!=='ArrowRight')return;const buttons=[...actions.querySelectorAll('button')],i=buttons.indexOf(document.activeElement),next=i+(e.key==='ArrowRight'?1:-1);if(i>=0&&buttons[next]){e.preventDefault();e.stopPropagation();buttons[next].focus({preventScroll:true});}};const target=$('#aoGenreOptions');let result;try{result=kind==='anime'?await aoCall('genres'):{items:GENRES};}catch{result={error:'NETWORK'};}if(!target?.isConnected||$('#modal').classList.contains('hidden')||$('#aoGenreOptions')!==target)return;if(result.error||!result.items?.length){target.innerHTML='<p class="sub">Не удалось загрузить жанры. Закройте окно и попробуйте ещё раз.</p>';return;}aoGenreOptions=[...new Set([...selected,...result.items])];target.innerHTML=aoGenreOptions.map((g,i)=>`<button class="chip f ${aoGenreSelected.has(g)?'on':''}" tabindex="-1" data-ag-toggle="${i}" data-k="ag:${i}" aria-pressed="${aoGenreSelected.has(g)}">${esc(g)}</button>`).join('');target.querySelector('.f')?.focus({preventScroll:true});
 }
-const AO_FEEDS = {aoOngoing:{status:'ongoing'},aoNew:{feed:'new'},aoRecent:{feed:'recent'},aoPopular:{sort:'popular'}};
+const AO_FEEDS = {aoOngoing:{feed:'ongoingCurrent'},aoNew:{feed:'new'},aoRecent:{feed:'recent'},aoPopular:{feed:'alltime'},aoTop100:{feed:'top100'}};
 window.RENDER = window.RENDER || {};
 window.RENDER.animeList = async (r,t) => {
   const q=AO_FEEDS[r.feed] || {sort:'popular'}, genre=r.genre||'', page=Math.max(1,Number(r.page)||1);
-  const feedTitle={aoOngoing:'Онгоинги',aoNew:'Недавние завершённые релизы',aoRecent:'Новые серии',aoPopular:'Популярное'}[r.feed]||'Аниме';
+  const feedTitle={aoOngoing:'Онгоинги',aoNew:'Популярные новинки',aoRecent:'Новые серии',aoPopular:'Популярное за всё время',aoTop100:'Топ-100 AnimeOn'}[r.feed]||'Аниме';
   view.innerHTML='<div class="page tv-catalog-page tv-flat-catalog">'+tvUtilityHeader(genre ? tvGenreSummary(genre) : feedTitle)+'<div class="chips filters tv-catalog-toolbar">'+tvAnimeCatalogProviders('animeon')+'<button class="chip f" tabindex="-1" data-aogenres="1" data-k="ao:genres">Жанры'+(genre?' · '+esc(tvGenreSummary(genre)):' · все')+'</button></div><div class="grid" id="aoGrid">'+skel(14)+'</div><div class="chips" id="aoPages"></div></div>';
   let data;try{data=await aoCall('catalog',{...q,genre,page,limit:48});}catch{data={error:'NETWORK'};}if(!alive(t))return;
   const grid=$('#aoGrid'), items=(data.items||[]).map(aoCompactToTv);

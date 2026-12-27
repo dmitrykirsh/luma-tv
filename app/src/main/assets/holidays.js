@@ -89,7 +89,6 @@
   const when = (diff) => diff === 0 ? 'Сегодня' : diff === -1 ? 'Завтра' : diff < 0 ? `Через ${-diff} ${plural(-diff, 'день', 'дня', 'дней')}` : diff === 1 ? 'Вчера был праздник' : 'Праздник недавно прошёл';
 
   const enabled = () => { try { return localStorage.getItem('luma.tv.holi') !== '0'; } catch { return true; } };
-  const tint = (rgb) => { if (rgb) document.body.style.setProperty('--au1', rgb); else document.body.style.removeProperty('--au1'); };
 
   // названия из всех источников, чередуя их, чтобы набор не состоял из одного списка
   async function gather(h) {
@@ -111,12 +110,10 @@
   // набор слайдов для главного баннера: фильмы из каталога с кадрами TMDB (если есть ключ). Баннер появляется, когда набралось 5 фильмов,
   // и дальше пополняется (массив общий). Готовый набор запоминается на 12 часов
   async function load(t, cb) {
-    tint('');
     if (!enabled()) return;
     const cur = pick(today());
     if (!cur) return;
     const { h, diff } = cur, ck = 'luma.tv.holi.set.' + cur.key;
-    tint(h.rgb);
     const tag = `${h.name} · ${when(diff).toLowerCase()}`;
     const meta = (items) => ({ key: cur.key, id: h.id, name: h.name, rgb: h.rgb, diff, items });
     try { const c = JSON.parse(localStorage.getItem(ck) || 'null'); if (c && Date.now() - c.t < CACHE && c.items.length >= 5) { if (alive(t)) cb(meta(c.items)); return; } } catch {}

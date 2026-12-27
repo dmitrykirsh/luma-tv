@@ -46,7 +46,6 @@ function ytReachable() {
   return ytOk;
 }
 async function findTrailers(t) {
-  const out = [];
   const rutube = (async () => {
     const nm = t.name || '', or = t.origin || '', y = t.year || '';
     const qs = [`${nm} ${y} трейлер`, or && trNrm(or) !== trNrm(nm) ? `${or} ${y} trailer` : '', `${nm} ${y} официальный трейлер`].filter(Boolean);
@@ -60,11 +59,17 @@ async function findTrailers(t) {
     return [...seen.values()].sort((a, b) => b.sc - a.sc).slice(0, 6).map((x) => x.item);
   })();
   const yt = (async () => {
-    const viaApp = !!(NATIVE && NATIVE.openYoutube);   // трейлер откроется в приложении YouTube, поэтому доступность youtube.com из WebView не важна
-    if (!t.tmdb || !tmHas() || (!viaApp && !(await ytReachable()))) return [];
     try {
-      const j = await tmdb(`/${t.kind === 'tv' ? 'tv' : 'movie'}/${t.tmdb}/videos`, { include_video_language: 'ru,en,null' });
-      const vids = (j.results || []).filter((v) => v.site === 'YouTube' && /^(Trailer|Teaser)$/.test(v.type)).sort((a, b) => (b.official - a.official) || (a.iso_639_1 === 'ru' ? -1 : 0) - (b.iso_639_1 === 'ru' ? -1 : 0) || String(b.published_at).localeCompare(String(a.published_at)));
+      const match = t.match ? await t.match() : t;
+      const id = Number(match?.tmdb), kind = match?.kind;
+      if (!Number.isSafeInteger(id) || id <= 0 || !['tv','movie'].includes(kind) || !tmHas()) return [];
+      if (!NATIVE?.openYoutube && !(await ytReachable())) return [];
+      const j = await tmdb(`/${kind}/${id}/videos`, { include_video_language: 'ru,en,null' });
+      if (j.id != null && Number(j.id) !== id) return [];
+      const seen = new Set();
+      const vids = (j.results || []).filter(v => v?.site === 'YouTube' && /^(Trailer|Teaser)$/.test(v.type) && /^[\w-]{11}$/.test(v.key))
+        .sort((a, b) => (b.official - a.official) || (a.iso_639_1 === 'ru' ? -1 : 0) - (b.iso_639_1 === 'ru' ? -1 : 0) || String(b.published_at).localeCompare(String(a.published_at)))
+        .filter(v => !seen.has(v.key) && seen.add(v.key));
       return vids.slice(0, 4).map((v) => ({ src: 'YouTube', id: v.key, title: v.name, thumb: `https://i.ytimg.com/vi/${v.key}/hqdefault.jpg`, url: `https://www.youtube-nocookie.com/embed/${v.key}?autoplay=1&rel=0` }));
     } catch { return []; }
   })();
@@ -197,6 +202,14 @@ function openYoutubeTrailer(id, returnFocus = document.activeElement) {
   else window.lumaYoutubeEmbedReady(id, false, state.request);
 }
 
+window.lumaYoutubeNetworkError = request => {
+  const state = youtubeTrailer;
+  if (!state || request !== state.request || !youtubeTrailerActive(state) || !['loading','slow'].includes(state.phase)) return;
+  clearTimeout(state.timer); clearInterval(state.sample);
+  state.phase = 'failed';
+  youtubeTrailerStatus(state, 'Не удалось загрузить плеер YouTube. Проверьте подключение и повторите попытку.', true);
+};
+
 window.lumaYoutubeEmbedReady = (id, ok, request) => {
   const state = youtubeTrailer;
   if (!state || state.id !== id || (request && request !== state.request) || state.phase !== 'prepare' || !youtubeTrailerActive(state)) return;
@@ -214,14 +227,14 @@ window.lumaYoutubeEmbedReady = (id, ok, request) => {
     if (state.phase === 'loading' && document.activeElement === $('#trlStatus')) frame.focus();
     youtubeTrailerMessage(state, { event:'listening' });
   };
-  frame.src = `${YOUTUBE_EMBED_ORIGIN}/embed/${id}?autoplay=1&playsinline=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`;
+  frame.src = `${YOUTUBE_EMBED_ORIGIN}/embed/${id}?autoplay=1&playsinline=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}&luma_request=${state.request}`;
   state.sample = setInterval(() => youtubeTrailerMessage(state, { event:'listening' }), 500);
   youtubeTrailerStatus(state, 'Запускаем видео…');
   state.timer = setTimeout(() => {
     if (!youtubeTrailerActive(state) || state.phase !== 'loading') return;
     clearInterval(state.sample);
     state.phase = 'slow';
-    youtubeTrailerStatus(state, 'Если видео не началось за 35 секунд, повторите попытку.', true);
+    youtubeTrailerStatus(state, 'YouTube загружает видео дольше обычного. Можно подождать или повторить попытку.', true);
   }, YOUTUBE_PLAY_TIMEOUT);
 };
 
@@ -282,7 +295,11 @@ async function detailsPrefetch(d) {
   ]);
   return titlePoster;
 }
-function tvEpisodeSources(d,seasons,season,episode) {
+function tvEpisodeSources(d,seasons,season,episode,opts={}) {
+  if (tvVodSupported(d)) {
+    tvOpenVodSources(d,seasons,season,episode,{waitForLuma:true,fromStart:opts.fromStart});
+    return;
+  }
   pickDlg(episode ? `Сезон ${season} · серия ${episode}` : 'Источники просмотра', [
     {label:'VK Видео',open:() => chooseVk(d,seasons,season,episode)},
     {label:'Rutube',open:() => chooseRutube(d,seasons,season,episode)},
@@ -316,23 +333,23 @@ function tvDetailsAnime(state) {
 
 async function renderDetails2(r, t) {
   view.innerHTML = '<div class="empty"><div class="spin"></div></div>';
-  const d = await info(r.id);
+  const item = await info(r.id);
   if (!alive(t)) return;
+  // Playback flags belong to this opening, never to the cached catalogue entry.
+  const d = {...item};
   const titlePoster = await Promise.race([detailsPrefetch(d), wait(3500)]);
   if (!alive(t)) return;
   if (titlePoster) d.poster = titlePoster;
   const inf = d.info || {}, seasons = seasonsOf(d), serial = seasons.length > 0;
-  const last = S.history.find((h) => h.id === d.id);
+  const {last, s0, e0} = tvDetailStart(d, seasons);
   if(d._ao) { const pref=tvAoWatchPref(d); if(last?.source==='reserve' || (!last && pref.mode==='reserve')) d._aoSource='reserve'; d._aoSelectedVoice=last?.voice||pref.voice||''; }
   if(last?.source==='rutube'&&/^[a-f0-9]{32}$/i.test(last.rutubeId||''))d._rutube={id:last.rutubeId,duration:last.rutubeDuration||0,voice:last.voice||'',season:last.season,episode:last.episode};
   if(last?.source==='vk'&&/^-?\d+_\d+$/.test(last.vkId||''))d._vk={id:last.vkId,season:last.season,episode:last.episode};
-  let s0 = seasons[0]?.season, e0 = seasons[0]?.episodes[0];
-  if (serial && last?.season && seasons.find((x) => x.season == last.season)) { s0 = last.season; e0 = last.episode; }
   const rsm = d._vk?sourceResumeInfo('vk',d._vk.id,d.id,serial?s0:null,serial?e0:null):d._rutube?sourceResumeInfo('rutube',d._rutube.id,d.id,serial?s0:null,serial?e0:null):resumeInfo(d.id,serial?s0:null,serial?e0:null);
   const kp = Number(d.kp_rating) || 0, im = Number(d.imdb_rating) || 0, sh = Number(d._ao?.rating) || 0;
   det = { d, seasons, serial, s0, e0 };
   DX = { d, inf, T: null, trailers: null, shots: [], recs: null, tab: '', token: t };
-  const watch = rsm || (serial && last) ? 'Продолжить' + (d._vk?' · VK Видео':d._rutube?' · Rutube':d._aoSource==='reserve' ? ' · резерв' : '') + (serial ? (d._ao&&seasons.length===1?` · серия ${e0}`:` · С${s0} Э${e0}`) : '') + (rsm ? ' · ' + fmtTime(rsm.t) : '') : 'Смотреть';
+  const watch = rsm || (serial && last) ? 'Продолжить' + (tvVodSupported(d) ? '' : d._vk?' · VK Видео':d._rutube?' · Rutube':d._aoSource==='reserve' ? ' · резерв' : '') + (serial ? (d._ao&&seasons.length===1?` · серия ${e0}`:` · С${s0} Э${e0}`) : '') + (rsm ? ' · ' + fmtTime(rsm.t) : '') : 'Смотреть';
   const people = d.people || {};
   const genres = tvDetailsGenres(tvAnimeTitle(d) ? d._ao?.genres : inf.genre);
   const tabs = [['about', [6,7].includes(Number(d.type)) ? 'Об аниме' : Number(d.type)===4 ? 'О шоу' : [3,5].includes(Number(d.type)) || serial ? 'О сериале' : 'О фильме']];
@@ -354,12 +371,13 @@ async function renderDetails2(r, t) {
     <div class="genres${genres ? '' : ' hidden'}" id="dGenres">${genres}</div>
     <div class="rates" id="dRates">${kp ? rateChip('kp', rateCls(kp), kp.toFixed(1), 'Кинопоиск') : ''}${im ? rateChip('imdb', rateCls(im), im.toFixed(1), 'IMDb') : ''}${sh ? rateChip('shikimori', rateCls(sh), sh.toFixed(1), 'Shikimori') : ''}</div>
     <div class="btns"><button class="btn primary mini f" tabindex="-1" data-act="watch" data-k="watch">${ico('play')}<span class="lbl">${esc(watch)}</span></button>
+      ${tvVodSupported(d) ? tvVodSourceButton(d,s0,e0) : ''}
       ${rsm ? `<button class="btn mini f" tabindex="-1" data-act="start" data-k="start">${ico('restart')}<span class="lbl">С начала</span></button>` : ''}
       ${d._ao && (d._aoSource==='reserve'||d._rutube||d._vk) && d._ao.selfHosted?.available ? '<button class="btn mini f" tabindex="-1" data-act="aoPrimary" data-k="ao-primary" aria-label="AnimeOn 2.0">' + ico('animePlayer') + '<span class="lbl">AnimeOn 2.0</span></button>' : ''}
-      ${!d._ao && (!d._tmdb || d.iframe_uri) && (d._rutube||d._vk) ? '<button class="btn mini f" tabindex="-1" data-act="mainPlayer" data-k="main-player" aria-label="Основной плеер">' + ico('play') + '<span class="lbl">Основной плеер</span></button>' : ''}
+      ${!tvVodSupported(d) && !d._ao && (!d._tmdb || d.iframe_uri) && (d._rutube||d._vk) ? '<button class="btn mini f" tabindex="-1" data-act="mainPlayer" data-k="main-player" aria-label="Основной плеер">' + ico('play') + '<span class="lbl">Основной плеер</span></button>' : ''}
       ${d._ao && d._ao.voiceNames?.length ? '<button class="btn mini f" tabindex="-1" data-act="aoReserve" data-k="reserve" aria-label="Резервный плеер">' + ico('reservePlayer') + '<span class="lbl">Резерв</span></button>' : ''}
-      <button class="btn mini f" tabindex="-1" data-act="vk" data-k="vk" aria-label="VK Видео"><img class="rutube-logo" src="platforms/vk-video.svg" alt=""><span class="lbl">VK Видео</span></button>
-      <button class="btn mini f" tabindex="-1" data-act="rutube" data-k="rutube" aria-label="Rutube"><img class="rutube-logo" src="platforms/rutube-icon.svg" alt=""><span class="lbl">Rutube</span></button>
+      ${tvVodSupported(d) ? '' : `<button class="btn mini f" tabindex="-1" data-act="vk" data-k="vk" aria-label="VK Видео"><img class="rutube-logo" src="platforms/vk-video.svg" alt=""><span class="lbl">VK Видео</span></button>
+      <button class="btn mini f" tabindex="-1" data-act="rutube" data-k="rutube" aria-label="Rutube"><img class="rutube-logo" src="platforms/rutube-icon.svg" alt=""><span class="lbl">Rutube</span></button>`}
       <button class="btn mini f" tabindex="-1" data-act="trailer" data-k="trailer">${ico('trailer')}<span class="lbl">Трейлер</span></button>
       <button class="btn mini f" tabindex="-1" data-act="torrents" data-k="torrents">${ico('torrent')}<span class="lbl">Торренты</span></button>
       <button class="btn mini f ${isFav(d.id) ? 'on' : ''}" tabindex="-1" data-act="fav" data-k="fav">${ico('heart')}<span class="lbl">${isFav(d.id) ? 'В избранном' : 'В избранное'}</span></button></div></div></div>
@@ -376,11 +394,14 @@ async function renderDetails2(r, t) {
   }
   const enhancement=detailsEnhance(d, t);
   if (d._tmdb) {
-    tmdbLumaSource(d).then(source => {
+    d._lumaLookup = tmdbLumaSource(d).catch(() => null);
+    d._lumaLookup.then(source => {
       if (!source || !alive(t) || DX?.d !== d) return;
       d.iframe_uri = source.iframe_uri;
       d._lumaEpisodes = source.episodes;
-    }).catch(() => {});
+      const button = $('[data-act=source]');
+      if (button) button.innerHTML = tvVodSourceLabel(d,s0,e0);
+    });
   }
   if(r.detailTab==='more'&&!d._ao){await enhancement;if(!alive(t)||!DX||DX.token!==t)return;}
   const requestedTab = tvAnimeTitle(d) && r.detailTab === 'filmSeries' ? 'franchise' : r.detailTab;
@@ -400,6 +421,26 @@ function selectTab(k) {
   $$('#dTabs .chip').forEach((b) => {const on=b.dataset.dtab===k;b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on));});
   const p = $('#dPanel'); if (!p) return;
   return (PANELS[k] || PANELS.about)(p);
+}
+
+// Данные постера могут ещё загружаться. Поиск Rutube запускаем сразу, а для
+// YouTube ждём то же сопоставление TMDB, которое уже запрошено карточкой.
+function detailTrailers(state) {
+  if (state.trailers) return state.trailers;
+  const {d,inf} = state;
+  state.trailers = findTrailers({
+    name:d.name, origin:d.origin_name || inf.name_eng, year:d.year, anime:!!d._ao || [6,7].includes(Number(d.type)),
+    match() {
+      const card = tmdbCardIdentity(d.id);
+      if (card) return {tmdb:card.id,kind:card.kind};
+      return state.T?.tmdb ? state.T : tmFind(d);
+    }
+  }).then(items => {
+    // Временный сбой TMDB не должен прятать YouTube до закрытия карточки.
+    if (!items.some(item => item.src === 'YouTube')) state.trailers = null;
+    return items;
+  });
+  return state.trailers;
 }
 
 const PANELS = {
@@ -462,11 +503,10 @@ const PANELS = {
   },
   async trailers(p) {
     p.innerHTML = '<div class="empty" style="padding:40px"><div class="spin"></div></div>';
-    const { d, inf, T } = DX, tok = DX.token;
-    if (!DX.trailers) DX.trailers = findTrailers({ name: d.name, origin: d.origin_name || inf.name_eng, year: d.year, anime:!!d._ao||[6,7].includes(Number(d.type)), tmdb: T?.tmdb, kind: T?.kind });
-    const list = await DX.trailers;
-    if (!DX || DX.token !== tok || DX.tab !== 'trailers') return;
-    DX.trList = list;
+    const state = DX, render = state.trailerRender = Symbol();
+    const list = await detailTrailers(state);
+    if (DX !== state || !alive(state.token) || state.tab !== 'trailers' || state.trailerRender !== render) return;
+    state.trList = list;
     p.innerHTML = list.length ? `<div class="trailers">${list.map((x, i) => `<div class="tr f" tabindex="-1" data-trailer="${i}" data-k="tr${i}"><div class="th"><img loading="lazy" src="${esc(x.thumb)}" alt=""><i>▶</i></div><b>${esc(x.title)}</b><small>${esc(x.src)}</small></div>`).join('')}</div>` : '<div class="empty" style="padding:50px 0;text-align:left"><b>Трейлеров пока нет</b></div>';
   },
   cast(p) {
@@ -588,15 +628,15 @@ async function detailsEnhance(d, t) {
     if (o.rt) box().insertAdjacentHTML('beforeend', rateChip('rt', o.rt >= 60 ? 'hi' : 'lo', o.rt + '%', 'Rotten Tomatoes'));
     if (o.mc) box().insertAdjacentHTML('beforeend', rateChip('mc', o.mc >= 61 ? 'hi' : o.mc >= 40 ? 'mid' : 'lo', o.mc, 'Metacritic'));
   }).catch(() => {});
-  if (DX.tab === 'trailers') { DX.tab = ''; selectTab('trailers'); }   // трейлеры точнее с TMDB-id
 }
 
 /* ---------- клики и фокус ---------- */
 document.addEventListener('click', (e) => {
   const el = e.target.closest('.f'); if (!el || route.name !== 'details') return;
   if (el.dataset.franchiseSeason) {
-    det.s0 = Number(el.dataset.franchiseSeason);
-    det.e0 = det.seasons.find(item=>Number(item.season)===det.s0)?.episodes[0];
+    const {s0, e0} = tvDetailStart(det.d, det.seasons, el.dataset.franchiseSeason);
+    det.s0 = s0;
+    det.e0 = e0;
     selectTab('eps');
     $('[data-dtab="eps"]')?.focus({preventScroll:true});
     return;
@@ -612,9 +652,17 @@ document.addEventListener('click', (e) => {
   if (el.dataset.shotbig) { openLightbox(DX.shots.map((b) => TMI(b, 'w1280')), +el.dataset.shotbig); return; }
   if (el.dataset.act === 'torrents') { go('torrents', { id: DX.d.id }); return; }
   if (el.dataset.act === 'trailer') {
-    if (!DX.trailers) DX.trailers = findTrailers({ name: DX.d.name, origin: DX.d.origin_name || DX.inf.name_eng, year: DX.d.year, anime:!!DX.d._ao||[6,7].includes(Number(DX.d.type)), tmdb: DX.T?.tmdb, kind: DX.T?.kind });
+    const state = DX, tab = state?.tab;
+    if (!state || state.openingTrailer) return;
+    state.openingTrailer = true;
     el.style.opacity = .6;
-    DX.trailers.then((l) => { el.style.opacity = 1; if (l.length) openTrailer(l[0]); else toast('Трейлера пока нет'); });
+    detailTrailers(state).then(list => {
+      state.openingTrailer = false;
+      el.style.opacity = 1;
+      if (DX !== state || !alive(state.token) || state.tab !== tab || !el.isConnected) return;
+      if (list.length) openTrailer(list[0]);
+      else toast('Трейлера пока нет');
+    });
   }
 });
 let tabT = 0;

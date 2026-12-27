@@ -84,33 +84,89 @@ async function playItemNative(d, seasons, season, episode, opts = {}) {
   NP.rutube = false;
   if (d?._ao && d._aoSource==='reserve') return playAnimeReserve(d,seasons,season,episode,opts);
   if (d?._ao) return playAnimeOn(d,seasons,season,episode,opts);
-  NP.kodik=null; NP.seek.held=false; NP.seek.since=0;
-  const key = progKey(d.id, season, episode);
   const resume = opts.fromStart ? null : resumeInfo(d.id, season, episode);
-  const token = ++NP.token;
-  Object.assign(NP, { on: true, scrub: null, d, seasons, season, episode, key, fromStart: !!opts.fromStart, tr: null, torr: false, secs: [], mode: 'play', menu: '', st: { p: 0, d: 0, pl: false, b: true, w: true }, lastSave: 0, subApplied: '', qualityApplied: false, aoAudioIndex:null, aoVoice:'' });
+  const token = npMountVod(d, seasons, season, episode, opts);
   addHistory(d, season, episode);
-  npEnsureDom(); npShow();
-  $('#np .np-load').classList.remove('hidden'); $('#np .np-load span').textContent = 'Загружаем…';
-  $('#np .np-title b').textContent = d.name;
-  $('#np .np-title span').textContent = season ? `Сезон ${season} · Серия ${episode}` : [d.year, TYPES[d.type]].filter(Boolean).join(' · ');
-  closeNpMenu(true); npOsd(6000);
   let data;
   try { data = await npEmbed(d); } catch { if (token === NP.token) npFail('Не удалось получить поток'); return; }
   if (token !== NP.token) return;
-  NP.data = data;
   const src = npSource(data, season, episode);
   if (!src || !(src.hls || src.dash || src.dasha)) { npFail('Для этой серии нет потока'); return; }
+  npSetLiftData(data, src);
+  if (resume) toast('Продолжаем с ' + fmtTime(resume.t));
+  const request = npLiftRequest(src, resume ? Math.floor(resume.t * 1000) : 0);
+  if (!request) { npFail('Формат видео не поддерживается телевизором'); return; }
+  npStartVod(request);
+  renderNpButtons();
+}
+
+// Mount the same player controls for direct launches and in-player source changes.
+function npMountVod(d, seasons, season, episode, opts = {}) {
+  const source = d._vk ? 'vk' : d._rutube ? 'rutube' : 'luma';
+  const video = d._vk || d._rutube;
+  const key = video ? sourceProgressKey(source, video.id, d.id, season, episode) : progKey(d.id, season, episode);
+  const token = ++NP.token;
+  clearTimeout(NP.scrubT); clearTimeout(NP.ctlT);
+  NP.seek.held = false; NP.seek.since = 0;
+  Object.assign(NP, {
+    on:true, d, seasons, season, episode, key, fromStart:!!opts.fromStart, tr:null, torr:false,
+    data:null, prev:null, scrub:null, secs:[], skipRequested:false, skipSec:null,
+    kodik:null, rutube:source === 'rutube', mode:'play', menu:'', audioNames:[],
+    st:{p:0,d:0,pl:false,b:true,w:true}, lastSave:0, subApplied:'', qualityApplied:false,
+    aoAudioIndex:null, aoVoice:'', sourceHistoryRecorded:false, sourceHistoryEnabled:!!video && !opts.skipHistory, vodRequest:null
+  });
+  npEnsureDom(); npShow();
+  $('#np .np-load').classList.remove('hidden'); $('#np .np-load span').textContent = 'Загружаем…';
+  $('#np .np-title b').textContent = d.name;
+  const part = season ? (d._ao && seasons.length === 1 ? 'Серия '+episode : 'Сезон '+season+' · Серия '+episode) : '';
+  const provider = source === 'vk' ? 'VK Видео' : source === 'rutube' ? 'Rutube' : '';
+  $('#np .np-title span').textContent = [part,provider].filter(Boolean).join(' · ') || [d.year, TYPES[d.type]].filter(Boolean).join(' · ');
+  closeNpMenu(true); npOsd(6000);
+  return token;
+}
+function npStartVod(request) {
+  NP.vodRequest = request;
+  NATIVE.npStart(JSON.stringify(request));
+}
+function npSetLiftData(data, src) {
+  NP.data = data;
   NP.prev = src.prev || null; NP.scrub = null; if (NP.prev) { const P = NP.prev, cnt = Math.min(6, Math.ceil((NP.st.d || 0) / 1000 / P.interval / P.size) || 1); for (let i = 0; i < cnt; i++) { const u = P.src.replace('${spriteNum}', P.first + i); if (!sprites.has(u)) { new Image().src = u; sprites.set(u, 1); } } } NP.src = src; NP.secs = (src.sections || []).filter((x) => x.skip);
   NP.audioNames = (src.audio && src.audio.names) || [];
+}
+function npLiftRequest(src, startMs) {
   const subs = (src.cc || []).map((c) => ({ url: c.url, name: c.name, lang: /eng|англ/i.test(c.name) ? 'en' : /рус|rus/i.test(c.name) ? 'ru' : '' }));
-  if (resume) toast('Продолжаем с ' + fmtTime(resume.t));
   // 1080p есть только в DASH (VP9); HLS сайта отдаёт максимум 720p. DASH берём, если телевизор умеет VP9 аппаратно
   const urls = []; try { if (src.dash && NATIVE.npVp9 && NATIVE.npVp9()) urls.push(src.dash); if (src.dasha && NATIVE.npAv1 && NATIVE.npAv1()) urls.push(src.dasha); } catch {}
   if (src.hls) urls.push(src.hls);
-  if (!urls.length) { npFail('Формат видео не поддерживается телевизором'); return; }
-  NATIVE.npStart(JSON.stringify({subtitleShiftMs:npSubShift*1000, url: urls[0], urls, liftGuard: true, ua: NP_UA, referer: 'https://liftw.ws/', startMs: resume ? Math.floor(resume.t * 1000) : 0, subs }));
+  return urls.length ? { subtitleShiftMs:npSubShift*1000, url:urls[0], urls, liftGuard:true, ua:NP_UA, referer:'https://liftw.ws/', startMs, subs } : null;
+}
+
+async function npExternalRequest(provider, id, startMs) {
+  const vk = provider === 'vk';
+  const url = vk ? await vkPlayableUrl(id) : await rtPlayableUrl(id);
+  return { subtitleShiftMs:npSubShift*1000, url, ua:vk ? VK_UA : NP_UA, referer:vk ? 'https://vkvideo.ru/' : 'https://rutube.ru/', startMs, subs:[] };
+}
+function npProviderTitle(d, provider, video, season, episode) {
+  const copy = {...d};
+  delete copy._rutube; delete copy._vk;
+  if (provider === 'vk') copy._vk = {id:video.id,season,episode};
+  if (provider === 'rutube') copy._rutube = {id:video.id,voice:video.voice||'',duration:video.duration||0,season,episode};
+  return copy;
+}
+async function npPlayExternal(provider, d, seasons, season, episode, video, opts) {
+  npRememberPosition();
+  const data = npProviderTitle(d,provider,video,season,episode);
+  const resume = opts.fromStart ? null : sourceResumeInfo(provider,video.id,d.id,season,episode);
+  const token = npMountVod(data,seasons,season,episode,opts);
   renderNpButtons();
+  try {
+    const request = await npExternalRequest(provider,video.id,resume ? Math.floor(resume.t*1000) : 0);
+    if (NP.token === token) npStartVod(request);
+  } catch {
+    if (NP.token !== token) return;
+    npClose(true);
+    toast('Не удалось открыть видео '+(provider==='vk'?'VK':'Rutube'));
+  }
 }
 function npFail(msg) {
   if (NP.rutube || NP.d?._vk || NP.d?._ao || NP.torr) { toast(msg); npClose(); return; }
@@ -136,6 +192,7 @@ function npPlaybackState() {
   return {startMs:Math.max(0,Number(NP.st?.p)||0),playing:!!NP.st?.w,speed};
 }
 function npClose(silent) {
+  window.tvVodDismiss?.();
   if (!NP.on) return;
   npSetSleep(0); npCancelNext(false); npResetExternalSub();
   NP.skipDoneKey=''; NP.skipDone=null;
@@ -152,6 +209,7 @@ function npClose(silent) {
 
 /* ---------- состояние от плеера ---------- */
 window.npState = (s) => {
+  if (window.tvVodState?.(s)) return;
   if (!NP.on) return;
   NP.st = s;
   if (NP.sourceHistoryEnabled && !NP.sourceHistoryRecorded && s.pl && s.p > 500 && (NP.d?._vk?.id || NP.d?._rutube?.id)) { const source=NP.d._vk?'vk':'rutube',id=source==='vk'?NP.d._vk.id:NP.d._rutube.id; NP.sourceHistoryRecorded=true; addHistory(NP.d,NP.season,NP.episode); rememberSource(source,id,NP.d,NP.season,NP.episode); }
@@ -170,6 +228,7 @@ window.npState = (s) => {
   if (Date.now() - NP.lastSave > 5000 && d > 120 && s.p > 3000) { NP.lastSave = Date.now(); storeProgress(NP.key, p, d); }
 };
 window.npEvent = (ev, msg) => {
+  if (window.tvVodEvent?.(ev)) return;
   if (!NP.on) return;
   if (ev === 'ready') { $('#np .np-load').classList.add('hidden'); if (NP.aoAudioIndex != null) npApplyAoAudio(); npApplyPrefs(); }
   else if (ev === 'ended') { if (NP.key) { storeProgress(NP.key, 1e9, 1e9); NP.finishedKey=NP.key; } if (npHasNext()) npOfferNext(); else npClose(); }
@@ -310,13 +369,14 @@ function npPaintChips() {
   let tr = {}; try { tr = JSON.parse(NATIVE.npTracks()); } catch { return; }
   const set = (a, label, val) => { const b = $(`[data-np=${a}]`); if (b) b.innerHTML = esc(label) + (val ? ` <em>${esc(val)}</em>` : ''); };
   const aud = (tr.audio || []).find((x) => x.sel), txt = (tr.text || []).find((x) => x.sel);
-  set('audio', 'Звук', NP.kodik ? NP.kodik.voice : aud ? npAudioName(aud) : '');
+  set('audio', 'Звук', NP.kodik ? NP.kodik.voice : aud ? npAudioName(aud).replace(/^Рус\. (.+) · Русский$/, 'Рус. $1') : '');
   set('subs', 'Субтитры', tr.textOff || !txt ? 'выкл' : npSubtitleName(txt).replace(/\s*-\s*\d+$/, ''));
   set('quality', 'Качество', NP.kodik ? NP.kodik.quality+'p' : tr.autoVideo ? 'авто' + (NP.st.vh ? ' · ' + NP.st.vh + 'p' : '') : (NP.st.vh ? NP.st.vh + 'p' : ''));
   set('speed', 'Скорость', Math.abs((tr.speed || 1) - 1) < 0.01 ? '' : (tr.speed || 1) + '×');
 }
 function renderNpButtons() {
   const ep = !!NP.season || !!(NP.torr && NP.torr.files && NP.torr.files.length > 1);
+  const sourceMenu = !!NP.key && !NP.torr && !NP.kodik && tvVodSupported(NP.d);
   $('#npBtns').innerHTML = `${ep ? `<button class="npb f" tabindex="-1" data-np="prev" data-k="npb:prev" title="Предыдущая серия">⏮</button>` : ''}
     <button class="npb f" tabindex="-1" data-np="back10" data-k="npb:b" title="−10 с">${NPI.back}</button>
     <button class="npb big f" tabindex="-1" data-np="toggle" data-k="npb:t">${NP.st.w ? NPI.pause : NPI.play}</button>
@@ -324,7 +384,8 @@ function renderNpButtons() {
     ${ep ? `<button class="npb f" tabindex="-1" data-np="next" data-k="npb:n" title="Следующая серия">⏭</button>` : ''}
     <span class="npsp"></span>
     ${ep ? '<button class="npb txt f" tabindex="-1" data-np="eps" data-k="npb:eps">Серии</button>' : ''}
-    ${NP.rutube && NP.key ? '<button class="npb txt f" tabindex="-1" data-np="rtchoices" data-k="npb:rt">Варианты</button>' : ''}
+    ${sourceMenu ? '<button class="npb txt f" tabindex="-1" data-np="source" data-k="npb:source" aria-haspopup="dialog">Источник <em>'+tvVodName(tvVodProvider(NP.d))+'</em></button>' : ''}
+    ${!sourceMenu && NP.rutube && NP.key ? '<button class="npb txt f" tabindex="-1" data-np="rtchoices" data-k="npb:rt">Варианты</button>' : ''}
     <button class="npb txt f" tabindex="-1" data-np="audio" data-k="npb:a">Звук</button><button class="npb txt f" tabindex="-1" data-np="processing" data-k="npb:processing">Динамика</button>
     <button class="npb txt f" tabindex="-1" data-np="subs" data-k="npb:s">Субтитры</button>
     <button class="npb txt f" tabindex="-1" data-np="quality" data-k="npb:q">Качество</button>
@@ -418,6 +479,7 @@ document.addEventListener('click', (e) => {
     else if (a === 'next') npNext(1);
     else if (a === 'prev') npNext(-1);
     else if (a === 'skip') npDoSkip();
+    else if (a === 'source') tvOpenVodSources(NP.d,NP.seasons,NP.season,NP.episode,{player:true});
     else if (a === 'rtchoices') chooseRutube(NP.d,NP.seasons,NP.season,NP.episode);
     else if (['eps', 'audio', 'processing', 'subs', 'quality', 'sleep', 'speed'].includes(a)) openNpMenu(a);
     return;
@@ -518,6 +580,7 @@ window.npBack = () => {
   npClose(); return true;
 };
 window.npMedia = (k) => {
+  if (window.tvVodBusy?.()) return true;
   if (!NP.on) return false;
   if (k === 'playpause') NATIVE.npCmd('toggle', 0); else if (k === 'ff') NATIVE.npCmd('seekBy', 30000); else if (k === 'rw') NATIVE.npCmd('seekBy', -30000);
   else if (k === 'next') npNext(1); else if (k === 'prev') npNext(-1);

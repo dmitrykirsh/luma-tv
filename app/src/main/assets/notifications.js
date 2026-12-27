@@ -145,7 +145,31 @@ function tvUpcoming(){
     else {const s=state.snapshot['schedule:luma:'+id],at=premiereDay(s?.date);if(at!==null&&at>=premiereToday())out.push({item:{...item,id},at,source:'TMDB',label:new Date(at).toLocaleDateString('ru-RU',{day:'numeric',month:'long'})+' · '+s.season+'×'+s.episode+' · эфир по TMDB'});}
   }return out.sort((a,b)=>a.at-b.at);
 }
-window.updateHomeUpcoming=()=>{const root=$('#homeUpcoming');if(!root||route.name!=='home')return;const items=tvUpcoming();root.innerHTML=items.length?section('rUpcoming','Скоро: новые серии из библиотеки'):'';if(items.length)fillRail('rUpcoming',items.map(x=>x.item),{each:it=>({sub:items.find(x=>String(x.item.id)===String(it.id))?.label||''})});};
+let upcomingRefresh = 0;
+window.updateHomeUpcoming = function updateHomeUpcoming() {
+  clearTimeout(upcomingRefresh);
+  const root = $('#homeUpcoming');
+  if (!root || route.name !== 'home') return;
+  if (window.tvMotionActive?.()) {
+    upcomingRefresh = setTimeout(() => { if (root.isConnected) updateHomeUpcoming(); }, 350);
+    return;
+  }
+  const items = tvUpcoming(), signature = JSON.stringify(items.map(x => [x.item.id, x.label, x.item.poster]));
+  if (root.dataset.items === signature) return;
+  const selected = document.activeElement;
+  if (root.contains(selected)) {
+    root.addEventListener('focusout', () => {
+      upcomingRefresh = setTimeout(() => { if (root.isConnected) updateHomeUpcoming(); }, 350);
+    }, {once:true});
+    return;
+  }
+  const anchor = selected?.closest?.('.sec');
+  const before = anchor?.offsetTop;
+  root.dataset.items = signature;
+  root.innerHTML = items.length ? section('rUpcoming','Скоро: новые серии из библиотеки') : '';
+  if (items.length) fillRail('rUpcoming',items.map(x=>x.item),{each:it=>({sub:items.find(x=>String(x.item.id)===String(it.id))?.label||''})});
+  if (anchor?.isConnected && anchor.offsetTop !== before) view.scrollTop += anchor.offsetTop - before;
+};
 async function tvCheckNotices(manual = false) {
   if(tvNoticeChecking)return;tvNoticeChecking=true;
   const check=$('[data-noticecheck]');if(check)check.textContent='Проверяем…';
@@ -191,7 +215,7 @@ window.RENDER.notifications = () => {
   const tvReminders=tvActiveReminders(),tvReminderRows=tvReminders.length?'<h3 class="notice-section">Напоминания о передачах</h3><div class="notice-list">'+tvReminders.map(x=>`<button class="notice-row f" tabindex="-1" data-tv-reminder-remove="${esc(x.id)}" data-k="notice:tv-reminder:${esc(x.id)}"><span class="notice-art">${ico('live')}</span><span class="notice-copy"><b>${esc(x.title)}</b><span>${esc(x.channelName)} · ${esc(new Date(x.startsAt).toLocaleString('ru-RU',{day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'}))}</span><small>Отменить напоминание</small></span></button>`).join('')+'</div>':'';
   const rows=n.items.map(x=>`<button class="notice-row f" tabindex="-1" data-notice="${esc(x.id)}" data-k="notice:${esc(x.id)}"><span class="notice-art">${x.poster?`<img src="${esc(x.poster)}" alt="" loading="lazy">`:ico('bell')}</span><span class="notice-copy"><b>${esc(x.title)}</b><span>${esc(x.text)}</span><small>${esc(new Date(x.at).toLocaleDateString('ru-RU'))}</small></span>${x.read?'':'<i class="notice-dot" aria-label="Новое"></i>'}</button>`).join('');
   const failures=tvNoticeFailures.length?'<p class="sub">Не удалось проверить: '+tvNoticeFailures.map(x=>esc(x.title)+' ('+esc(x.source)+')').join(', ')+'. Попробуйте повторить проверку позже.</p>':'';
-  view.innerHTML=`<div class="page notice-page"><header class="tv-utility-header notice-heading"><h1>Уведомления</h1><div class="notice-actions">${unread?'<button class="btn f" tabindex="-1" data-noticereadall="1" data-k="notice:readall">Прочитать все · '+unread+'</button>':''}<button class="btn f" tabindex="-1" data-premieresearch="1" data-k="premiere:search">Отслеживать фильм</button><button class="btn f" tabindex="-1" data-noticecheck="1" data-k="notice:check" aria-busy="${tvNoticeChecking}">${tvNoticeChecking?'Проверяем…':'Обновить'}</button></div></header>${failures}${airRows}${premieres}${tvReminderRows}${rows?'<h3 class="notice-section">Лента</h3><div class="notice-list">'+rows+'</div>':upcoming.length||air.length||tvReminders.length?'':'<div class="notice-empty"><span>'+ico('bell')+'</span><h3>Нет уведомлений</h3><p>Здесь появятся новости о сериалах и премьерах из вашей библиотеки.</p></div>'}</div>`;
+  view.innerHTML=`<div class="page notice-page">${tvUtilityHeader('Уведомления')}<div class="notice-actions notice-controls">${unread?'<button class="btn f" tabindex="-1" data-noticereadall="1" data-k="notice:readall">Прочитать все · '+unread+'</button>':''}<button class="btn f" tabindex="-1" data-premieresearch="1" data-k="premiere:search">Отслеживать фильм</button><button class="btn f" tabindex="-1" data-noticecheck="1" data-k="notice:check" aria-busy="${tvNoticeChecking}">${tvNoticeChecking?'Проверяем…':'Обновить'}</button></div>${failures}${airRows}${premieres}${tvReminderRows}${rows?'<h3 class="notice-section">Лента</h3><div class="notice-list">'+rows+'</div>':upcoming.length||air.length||tvReminders.length?'':'<div class="notice-empty"><span>'+ico('bell')+'</span><h3>Нет уведомлений</h3><p>Здесь появятся новости о сериалах и премьерах из вашей библиотеки.</p></div>'}</div>`;
 };
 document.addEventListener('click', e => {
   const remove = e.target.closest('[data-tv-reminder-remove]');

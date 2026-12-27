@@ -49,13 +49,19 @@ document.addEventListener('click',e=>{const el=e.target.closest('.f');if(!el||!r
   else if(el.dataset.rtreload)show({name:'rutubeChoice'});
   else if(el.dataset.rtresult){const c=rtChoice,x=rtResults[Number(el.dataset.rtresult)];if(x)playRutubeTitle(c.d,c.seasons,c.season,c.episode,x);}
 });
-async function playRutubeTitle(d,seasons,season,episode,video,opts={}){
-  if(!/^[a-f0-9]{32}$/i.test(String(video.id||'')))return;
-  npRememberPosition();
-  const data={...d,_rutube:{id:video.id,voice:video.voice||'',duration:video.duration||0,season,episode}},key=sourceProgressKey('rutube',video.id,d.id,season,episode),resume=opts.fromStart?null:sourceResumeInfo('rutube',video.id,d.id,season,episode),token=++NP.token;
-  delete data._vk;NP.kodik=null;NP.rutube=true;Object.assign(NP,{on:true,d:data,seasons,season,episode,key,tr:null,torr:false,secs:[],skipRequested:false,prev:null,scrub:null,qualityApplied:false,aoAudioIndex:null,mode:'play',menu:'',st:{p:0,d:0,pl:false,b:true,w:true},lastSave:0,subApplied:'',audioNames:[]});
-  NP.sourceHistoryRecorded=false;NP.sourceHistoryEnabled=!opts.skipHistory;npEnsureDom();npShow();$('#np .np-load').classList.remove('hidden');$('#np .np-load span').textContent='Загружаем видео…';$('#np .np-title b').textContent=d.name;$('#np .np-title span').textContent=(season?(d._ao&&seasons.length===1?'Серия '+episode+' · ':'Сезон '+season+' · серия '+episode+' · '):'')+'Rutube';closeNpMenu(true);renderNpButtons();npOsd(5000);
-  try{const r=await fetch(tvPx(`https://rutube.ru/api/play/options/${video.id}/?format=json`,'','',true));if(!r.ok)throw Error('HTTP');const o=await r.json();if(o.acl_access?.allowed===false)throw Error('ACCESS');const u=new URL(o.video_balancer?.m3u8);if(u.protocol!=='https:'||!(u.hostname==='bl.rutube.ru'||u.hostname.endsWith('.rtbcdn.ru')))throw Error('URL');if(token!==NP.token)return;NATIVE.npStart(JSON.stringify({subtitleShiftMs:npSubShift*1000,url:u.href,ua:NP_UA,referer:'https://rutube.ru/',startMs:resume?Math.floor(resume.t*1000):0,subs:[]}));}catch{if(token!==NP.token)return;npClose(true);toast('Не удалось открыть видео Rutube');}
+async function rtPlayableUrl(id) {
+  if (!/^[a-f0-9]{32}$/i.test(String(id||''))) throw Error('ID');
+  const r = await fetch(tvPx('https://rutube.ru/api/play/options/'+id+'/?format=json','','',true), {signal:AbortSignal.timeout(12000)});
+  if (!r.ok) throw Error('HTTP');
+  const o = await r.json();
+  if (o.acl_access?.allowed === false) throw Error('ACCESS');
+  const u = new URL(o.video_balancer?.m3u8);
+  if (u.protocol !== 'https:' || !(u.hostname === 'bl.rutube.ru' || u.hostname.endsWith('.rtbcdn.ru'))) throw Error('URL');
+  return u.href;
+}
+async function playRutubeTitle(d,seasons,season,episode,video,opts={}) {
+  if (!/^[a-f0-9]{32}$/i.test(String(video.id||''))) return;
+  return npPlayExternal('rutube',d,seasons,season,episode,video,opts);
 }
 async function fetchAnimeSkips(id,episode,duration){
   id=Number(id);episode=Number(episode);if(!Number.isSafeInteger(id)||id<1||!Number.isSafeInteger(episode)||episode<1||episode>9999)return;

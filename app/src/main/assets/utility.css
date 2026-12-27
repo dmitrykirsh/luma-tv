@@ -37,7 +37,7 @@ body:has(.tv-utility-header) #top .ttl { visibility: hidden; }
   border: 0;
   background: none;
 }
-.notice-page .notice-heading.tv-utility-header { margin: 14px 0 24px; }
+.notice-page .notice-controls { justify-content: flex-start; margin: 8px 0 24px; }
 .notice-page .notice-section { font: 660 26px/1.2 var(--display); margin: 26px 0 14px; }
 .notice-page .notice-search input {
   max-width: 840px;
@@ -69,6 +69,6 @@ body:has(.tv-utility-header) #top .ttl { visibility: hidden; }
 .notice-page .notice-art svg, .tv-activity-grid .notice-art svg { width: 27px; height: 27px; }
 .notice-page .notice-copy,
 .tv-activity-grid .notice-copy { color: #b9bdc9; }
-.notice-empty { padding: 58px 22px; color: #b9bdc9; }
-.notice-empty > span { width: 58px; height: 58px; border-radius: 14px; background: var(--surface-2); color: var(--focus-ring); }
-.notice-empty h3 { font-size: 27px; margin: 16px 0 8px; }
+.notice-empty { padding: 112px 22px; color: #b9bdc9; }
+.notice-empty > span { width: 72px; height: 72px; border-radius: 14px; background: var(--surface-2); color: var(--focus-ring); }
+.notice-empty h3 { font-size: 30px; margin: 16px 0 8px; }

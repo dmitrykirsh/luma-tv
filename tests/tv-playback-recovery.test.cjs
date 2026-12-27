@@ -183,6 +183,8 @@ test('YouTube opens in Luma, ignores a stale callback, and offers retry and exte
   f.window.lumaYoutubeEmbedReady(requested[1].id, true, requested[1].sequence);
   await Promise.resolve();
   assert.match(f.nodes.get('#trlFrame').src, /^https:\/\/www\.youtube-nocookie\.com\/embed\/Ox8ZLF6cGM0/);
+  f.window.lumaYoutubeNetworkError(requested[0].sequence);
+  assert.equal(f.nodes.get('#trlRetry').classList.contains('hidden'), true);
   f.expire(35000);
   assert.equal(f.nodes.get('#trlRetry').classList.contains('hidden'), false);
   const message = f.listeners.get('message'), frame = f.nodes.get('#trlFrame');

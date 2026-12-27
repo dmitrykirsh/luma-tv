@@ -66,9 +66,18 @@ function applyIncoming(plain, from, quiet) {
   return changed;
 }
 function syStatus(txt, cls) { SY.status = txt; const e = $('#syStatus'); if (e) { e.textContent = txt; e.className = 'sy-st ' + (cls || ''); } }
+let pendingRefresh = 0;
 function refreshUi() {
   try {
+    clearTimeout(pendingRefresh);
     if (playerOpen() || (window.npActive && window.npActive())) return;
+    // Данные уже приняты. Перестраиваем только оставшийся на экране раздел
+    // и только после того, как пользователь закончит листать.
+    if (window.tvMotionActive?.()) {
+      const current = route;
+      pendingRefresh = setTimeout(() => { if (route === current) refreshUi(); }, 350);
+      return;
+    }
     if (route?.name === 'tvguide') { tvGuideUpdate(); return; }
     if (route && ['home','mine','activity','notifications','lists','list','animeCollection','tv','tvworld'].includes(route.name)) show(route, { scroll: view.scrollTop, focus: document.activeElement?.dataset?.k });
   } catch {}
@@ -130,7 +139,7 @@ function driveRowsHtml() {
   }
   if (!st.connected) {
     return row('sync', 'Войти через Google', 'Покажем QR-код для телефона', 'drive-connect') + (DR.msg ? `<div class="smeta bad">${esc(DR.msg)}</div>` : '') +
-      '<div class="smeta">Проще всего войти в Luma на телефоне или компьютере: вход сам передастся на ТВ, когда они окажутся в одной Wi-Fi сети.</div>' + note;
+      '<div class="smeta">Проще всего войти в Luma на телефоне или компьютере: вход сам передастся на ТВ, когда они окажутся в одной сети Wi‑Fi.</div>' + note;
   }
   const when = st.last ? new Date(st.last).toLocaleString('ru', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : 'ещё не было';
   const av = `<span class="av"><i>${esc((st.name || 'G').trim().charAt(0).toUpperCase())}</i>${st.photo ? `<img src="${esc(st.photo)}" onerror="this.remove()">` : ''}</span>`;

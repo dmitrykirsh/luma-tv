@@ -325,14 +325,15 @@ function cardHTML(it, key, opt = {}) {
   const pct = opt.pct || 0;
   const sub = opt.sub || [it.year, TYPES[it.type]].filter(Boolean).join(' · ');
   const poster = posterOf(it), artwork = opt.artwork || poster;
+  const original = opt.orig && it.origin_name && String(it.origin_name).trim().toLowerCase() !== String(it.name).trim().toLowerCase() ? it.origin_name : '';
   return `<div class="card f${/^(?:vk|rutube):/.test(String(it.id)) ? ' video-thumb' : ''}" tabindex="-1" data-k="${esc(key)}" data-id="${esc(it.id)}" data-media-type="${esc(it.type || '')}" data-poster="${esc(poster)}" data-alt="${esc(it.alt || '')}">
-    <div class="poster">${artwork ? `<img decoding="async"${opt.lazy ? ' loading="lazy"' : ''} src="${esc(artwork)}" alt="">` : ''}<div class="ph">${esc(it.name)}</div>
+    <div class="poster">${artwork ? `<img decoding="async"${opt.lazy ? ' loading="lazy"' : ''} ${opt.defer ? 'data-poster-src' : 'src'}="${esc(artwork)}" alt="">` : ''}<div class="ph">${esc(it.name)}</div>
     ${it.quality ? `<span class="q">${esc(it.quality)}</span>` : ''}${r ? `<span class="rt">${r.toFixed(1)}</span>` : ''}${pct ? `<i class="pb" style="width:${pct}%"></i>` : ''}</div>
-    <div class="t">${esc(it.name)}</div>${opt.orig && it.origin_name && String(it.origin_name).trim().toLowerCase() !== String(it.name).trim().toLowerCase() ? `<div class="o">${esc(it.origin_name)}</div>` : ''}<div class="s">${esc(sub)}</div></div>`;
+    <div class="t">${esc(it.name)}</div>${opt.orig ? `<div class="o">${esc(original)}</div>` : ''}<div class="s">${esc(sub)}</div></div>`;
 }
 
 // Страны и жанры в карточках каталога: список от Lift их не содержит, поэтому добираем пачкой (до 50 фильмов за запрос)
-const CARD_INFO = new Map(); let enrichT = 0;
+const CARD_INFO = new Map(); let enrichT = 0, enrichingGrid = null;
 async function apiPost(p, body) {
   let err;
   for (let k = 0; k < HOSTS.length; k++) {
@@ -344,31 +345,65 @@ async function apiPost(p, body) {
 }
 function enrichCards() {
   clearTimeout(enrichT);
+  const grid = $('#grid');
+  if (!grid || grid === enrichingGrid) return;
   enrichT = setTimeout(async () => {
-    const pending = () => $$('#grid .card[data-id]:not(.skel)').filter((c) => !c.dataset.e && /^\d+$/.test(c.dataset.id));
-    const fill = () => pending().forEach((c) => { const m = CARD_INFO.get(c.dataset.id); if (m != null) { c.dataset.e = '1'; const sl = $('.s', c); if (m && sl) sl.textContent = m; } });
-    fill();
-    const ids = [...new Set(pending().map((c) => c.dataset.id))].slice(0, 50);
-    if (!ids.length) return;
+    if (!grid.isConnected) return;
+    if (globalThis.tvMotionActive?.()) { enrichCards(); return; }
+    const ids = new Set();
+    for (const c of grid.querySelectorAll('.card[data-id]:not([data-e])')) {
+      const id = c.dataset.id;
+      if (!/^\d+$/.test(id)) continue;
+      if (!CARD_INFO.has(id)) {
+        ids.add(id);
+        if (ids.size === 50) break;
+        continue;
+      }
+      c.dataset.e = '1';
+      const text = CARD_INFO.get(id), sub = $('.s', c);
+      if (text && sub && sub.textContent !== text) sub.textContent = text;
+    }
+    if (!ids.size) return;
+    enrichingGrid = grid;
     try {
-      const r = await apiPost('/info/batch', { ids });
+      const r = await apiPost('/info/batch', { ids: [...ids] });
       for (const it of (r && r.items) || []) {
         const inf = it.info || {};
         CARD_INFO.set(String(it.id), [it.year || inf.year, (inf.country || []).slice(0, 2).join(', '), (inf.genre || []).slice(0, 2).join(', ')].filter(Boolean).join(' · '));
       }
     } catch {}
     for (const id of ids) if (!CARD_INFO.has(id)) CARD_INFO.set(id, '');
-    fill();
-    if (pending().length) enrichCards();
+    if (enrichingGrid === grid) enrichingGrid = null;
+    // Пока шёл запрос, пользователь мог перейти на другую страницу или пролистать ещё один ряд.
+    if (grid.isConnected) enrichCards();
   }, 120);
 }
-const skel = (n) => Array.from({ length: n }, () => '<div class="card skel"><div class="poster"></div><div class="t"></div></div>').join('');
+const skel = (n) => Array.from({ length: n }, () => '<div class="card skel"><div class="poster"></div><div class="t"></div><div class="s">&nbsp;</div></div>').join('');
 function section(id, title) { return `<section class="sec" id="${id}"><h2>${esc(title)}</h2><div class="track">${skel(8)}</div></section>`; }
 function fillRail(id, items, opt = {}) {
   const sec = document.getElementById(id); if (!sec) return;
   if (!items.length) { sec.remove(); return; }
-  sec.querySelector('.track').innerHTML = items.map((it, i) => cardHTML(it, id + ':' + it.id, opt.each ? opt.each(it) : {})).join('');
+  // WebView eagerly brings in about 14 columns on this TV. Stop at 8 visible
+  // plus two ahead, then let each horizontal row preload as the remote moves.
+  const defer = route.name === 'home' && items.length > 10 && typeof IntersectionObserver === 'function';
+  const cards = items.map((it,i) => cardHTML(it, id + ':' + it.id, {lazy:true, defer:defer && i >= 10, ...opt.each?.(it)})).join('');
+  sec.querySelector('.track').innerHTML = '<div class="track-items">' + cards + '</div>';
   hookImages(sec);
+  if (defer) watchRailPosters(sec.querySelector('.track'));
+  if (route.name === 'home') preparePosters(sec, 8);
+}
+function watchRailPosters(track) {
+  const waiting = track.querySelectorAll('img[data-poster-src]');
+  if (!waiting.length) return;
+  const observer = new IntersectionObserver(entries => {
+    for (const {target, isIntersecting} of entries) {
+      if (!isIntersecting || !target.dataset.posterSrc) continue;
+      observer.unobserve(target);
+      target.src = target.dataset.posterSrc;
+      delete target.dataset.posterSrc;
+    }
+  }, {root:track, rootMargin:'0px 600px'});
+  for (const img of waiting) observer.observe(img);
 }
 /* Постер из каталога иногда мёртв (у свежих фильмов картинку ещё не подготовили, сервер отвечает 404). Тогда берём постер со страницы фильма, а если и там нет, из TMDB. Найденный запоминаем. */
 let posterFix = {}; try { posterFix = JSON.parse(localStorage.getItem('luma.tv.pfix') || '{}'); } catch {}
@@ -416,6 +451,39 @@ function hookImages(root) {
     if (img.complete && img.naturalWidth) done(); else { img.onload = done; img.onerror = () => fixPoster(img); }
   });
 }
+// Первый проход по лентам: готовим только видимые столбцы, по три постера
+// за один шаг. Остальные изображения по-прежнему загружаются лениво.
+const queuedPosters = new Set();
+let posterTimer = 0;
+function preparePosters(root, count) {
+  for (const img of root.querySelectorAll('.poster img')) {
+    if (count-- <= 0 || queuedPosters.size >= 80) break;
+    if (img.decode) queuedPosters.add(img);
+  }
+  if (!posterTimer && queuedPosters.size) posterTimer = setTimeout(decodePosters, 300);
+}
+function decodePosters() {
+  posterTimer = 0;
+  if (!queuedPosters.size) return;
+  if (document.hidden) { queuedPosters.clear(); return; }
+  if (window.tvMotionActive?.()) { posterTimer = setTimeout(decodePosters, 180); return; }
+  let budget = 3;
+  for (const img of queuedPosters) {
+    queuedPosters.delete(img);
+    if (!img.isConnected) continue;
+    if (!img.complete) { img.fetchPriority = 'low'; img.loading = 'eager'; }
+    img.decode().catch(() => {});
+    if (!--budget) break;
+  }
+  if (queuedPosters.size) posterTimer = setTimeout(decodePosters, 48);
+}
+function appendPosterCards(grid, html) {
+  if (!html) return;
+  const batch = document.createElement('template');
+  batch.innerHTML = html;
+  hookImages(batch.content);
+  grid.appendChild(batch.content);
+}
 
 /* ================= маршрутизация ================= */
 const view = $('#view');
@@ -436,6 +504,7 @@ function back() {
   return true;
 }
 async function show(r, restore) {
+  window.tvVodDismiss?.();
   const prev = route;
   if (prev.name === 'search') {
     clearTimeout(searchT);
@@ -443,16 +512,21 @@ async function show(r, restore) {
     window.lumaGoogleFilms?.cancel();
   }
   route = r;
+  queuedPosters.clear();
   if (window.onRouteLeave) window.onRouteLeave(prev, r);
   const t = ++renderToken;
   paintTop();
+  stopFocusScroll(view);
   view.scrollTop = 0;
   view.innerHTML = '';
+  const initialFocus = document.activeElement;
   const fn = (window.RENDER && window.RENDER[r.name]) || { home: renderHome, mine: renderMine, search: renderSearch, settings: renderSettings, import: renderImport, details: renderDetails }[r.name] || renderSection;
   try { await fn(r, t); } catch (e) { if (alive(t)) { view.innerHTML = '<div class="empty"><b>Не удалось загрузить страницу</b><p>Проверьте подключение и попробуйте ещё раз.</p><button class="btn f" tabindex="-1" data-k="page:retry">Повторить</button></div>'; view.querySelector('[data-k="page:retry"]').onclick=()=>show(r); } }
   if (!alive(t)) return;
   if (!$('#modal').classList.contains('hidden')) return;
+  if (document.activeElement !== initialFocus && document.activeElement?.closest?.('#rail, #top')) return;
   if (restore) {
+    stopFocusScroll(view);
     view.scrollTop = restore.scroll || 0;
     const el = restore.focus && $$('.f', view).find((x) => x.dataset.k === restore.focus);
     if (el) { el.focus({ preventScroll: true }); ensureVisible(el, true); return; }
@@ -479,6 +553,11 @@ function curTab() {
   return route.name === 'details' || route.name === 'import' ? 'home' : '';
 }
 function paintTop() {
+  const top = $('#top');
+  const overArt = route.name === 'details';
+  top.classList.toggle('over-art', overArt);
+  top.classList.remove('scrolled');
+  view.onscroll = () => top.classList.toggle('scrolled', view.scrollTop > 0);
   const cur = curTab();
   const ownTab = routeTab(route);
   if (!railBuilt) {
@@ -569,7 +648,12 @@ function heroPaint(first) {
 }
 function heroKick() {
   clearInterval(HERO.timer);
-  HERO.timer = setInterval(() => { if (!$('#hero')) { clearInterval(HERO.timer); return; } if (playerOpen() || (window.tvPlayerOpen && window.tvPlayerOpen())) return; heroSlide(1); }, 9000);
+  HERO.timer = setInterval(() => {
+    const hero = $('#hero');
+    if (!hero) { clearInterval(HERO.timer); return; }
+    if (window.tvMotionActive?.() || playerOpen() || window.tvPlayerOpen?.() || view.scrollTop >= hero.offsetTop + hero.offsetHeight) return;
+    heroSlide(1);
+  }, 9000);
 }
 function heroSlide(d) { if (!HERO.items.length) return; HERO.i = (HERO.i + d + HERO.items.length) % HERO.items.length; heroPaint(); heroKick(); }   // после ручной смены автосмена отсчитывает заново
 function heroSwitch(k, byUser) {
@@ -586,7 +670,7 @@ let feedSecs = {}; try { feedSecs = JSON.parse(localStorage.getItem('luma.tv.fse
 let feedBd = {}; try { feedBd = JSON.parse(localStorage.getItem('luma.tv.fbd') || '{}'); } catch {}
 function feedSet(id, items) {
   feedSecs[id] = items.slice(0, 20).map((x) => { const c = feedCard(x); if (x.backdrop) { c.backdrop = x.backdrop; c.overview = (x.overview || '').slice(0, 320); c.genres = x.genres || []; } return c; });
-  try { localStorage.setItem('luma.tv.fsec', JSON.stringify(feedSecs)); } catch {}
+  feedSecsDirty = true;
   feedPublish();
 }
 const withBd = (c) => { const b = c.backdrop ? null : feedBd[c.id]; return b ? { ...c, backdrop: b.b ? TMI(b.b, 'w1280') : '', overview: b.o || '', genres: b.g || [] } : c; };
@@ -611,19 +695,32 @@ function feedTvList() {
 }
 let feedT = 0;
 function feedPublish() {
-  if (!NATIVE || !NATIVE.publish) return;
   clearTimeout(feedT);
-  feedT = setTimeout(() => {
-    try {
-      const cont = (S.history || []).slice(0, 20).map((h) => withBd({ ...feedCard(h), season: h.season || 0, episode: h.episode || 0, pct: historyProgressPct(h), ts: h.ts || 0 }));
-      const sections = {}; for (const [k, v] of Object.entries(feedSecs)) sections[k] = { items: v.map(withBd) };
-      const tvl = feedTvList();
-      NATIVE.publish(JSON.stringify({ v: 2, at: Date.now(), tv: tvl.recent, tvfav: tvl.fav, cont, favs: (S.favs || []).slice(0, 30).map(feedCard), hero: (sections.tm0 || {}).items || [], sections }));
-    } catch {}
-    feedEnrich();
-  }, 400);
+  feedT = setTimeout(flushFeed, 400);
+}
+let feedSecsDirty = false, feedBdDirty = false;
+function flushFeed(leaving = false) {
+  feedT = 0;
+  if (!leaving && globalThis.tvMotionActive?.()) { feedPublish(); return; }
+  if (feedSecsDirty) {
+    try { localStorage.setItem('luma.tv.fsec', JSON.stringify(feedSecs)); feedSecsDirty = false; } catch {}
+  }
+  if (feedBdDirty) {
+    try { localStorage.setItem('luma.tv.fbd', JSON.stringify(feedBd)); feedBdDirty = false; } catch {}
+  }
+  if (!NATIVE?.publish) return;
+  try {
+    const cont = (S.history || []).slice(0, 20).map((h) => withBd({ ...feedCard(h), season: h.season || 0, episode: h.episode || 0, pct: historyProgressPct(h), ts: h.ts || 0 }));
+    const sections = {}; for (const [k, v] of Object.entries(feedSecs)) sections[k] = { items: v.map(withBd) };
+    const tvl = feedTvList();
+    NATIVE.publish(JSON.stringify({ v: 2, at: Date.now(), tv: tvl.recent, tvfav: tvl.fav, cont, favs: (S.favs || []).slice(0, 30).map(feedCard), hero: (sections.tm0 || {}).items || [], sections }));
+  } catch {}
+  if (!leaving) feedEnrich();
 }
 let feedBusy = false; const feedFail = new Set();
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && feedT) { clearTimeout(feedT); flushFeed(true); }
+});
 async function feedEnrich() {
   if (feedBusy || !tmHas()) return;
   feedBusy = true;
@@ -632,6 +729,7 @@ async function feedEnrich() {
     let n = 0;
     for (const it of want) {
       if (n >= 12) break;
+      if (globalThis.tvMotionActive?.()) { feedPublish(); break; }
       if (it.backdrop || feedBd[it.id] !== undefined || feedFail.has(it.id)) continue;
       n++;
       try {
@@ -642,7 +740,7 @@ async function feedEnrich() {
       } catch { feedFail.add(it.id); }
       await wait(250);
     }
-    if (n) { try { localStorage.setItem('luma.tv.fbd', JSON.stringify(feedBd)); } catch {} setTimeout(feedPublish, 0); }
+    if (n) { feedBdDirty = true; feedPublish(); }
   } finally { feedBusy = false; }
 }
 function playSourceHistoryEntry(entry) {
@@ -728,7 +826,7 @@ async function renderHome(_, t) {
   // «Новинки» в каталоге помечены как «недавно добавленные», среди них попадаются старые фильмы (Гарри Поттер 2001): оставляем свежие по году выхода
   const fresh = (d, back) => { const y = new Date().getFullYear(); let r = d.filter((x) => +x.year >= y - back); if (r.length < 6) r = d.filter((x) => +x.year >= y - back - 3); return (r.length >= 6 ? r : d).slice(0, 20); };
   const load = (id, o, back) => catalog({ limit: back ? 60 : 24, ...o }).then((d) => { d = d.filter(tvReleasedPoster); if (back) d = fresh(d, back); if (alive(t)) fillRail(id, d); feedSet(id, d); return d; }).catch(() => { if (alive(t)) document.getElementById(id)?.remove(); return []; });
-  delete feedSecs.rShow;
+  if (feedSecs.rShow) { delete feedSecs.rShow; feedSecsDirty = true; }
   const lift = [
     load('rNew', { cat: 'films', last: true }, 1), load('rSer', { cat: 'series', last: true }, 2), load('rTop', { cat: 'films', sort: 'kp' }),
     load('rCar', { cat: 'cartoons,cartoon_series' }),
@@ -764,6 +862,12 @@ async function renderHome(_, t) {
 }
 
 function tvUtilityHeader(title, actions = '') {
+  // Keep the full heading in the page for actions and long collection names.
+  const slot = !actions && title && title.length <= 42 && $('#top .ttl');
+  if (slot) {
+    slot.textContent = title;
+    return '';
+  }
   return `<header class="tv-utility-header"><h1>${esc(title)}</h1>${actions}</header>`;
 }
 const mineRandom = { scope: 'favorites', kind: 'all', unseen: false };
@@ -896,12 +1000,16 @@ async function renderSection(r, t) {
       ${genre ? `<button class="chip fl f" tabindex="-1" data-flt="type" data-k="flt:type"><small>Раздел</small>${esc(SECTIONS[sec].title)}<i>▾</i></button>` : ''}
       ${sec !== 'anime' ? '<button class="chip fl f" tabindex="-1" data-section-random="1" data-k="flt:random">Случайное <i>✦</i></button>' : ''}${sec==='tvshows'?'<button class="chip f" tabindex="-1" data-shows-rutube="1" data-k="shows:rutube">Rutube ›</button><button class="chip f" tabindex="-1" data-shows-vk="1" data-k="shows:vk">VK Видео ›</button>':''}</div>
     ${['films','series'].includes(sec)?`${!genre&&sort==='popular'?'<div id="sectionHighlights"></div>':''}<h2 class="section-catalog-title">Каталог</h2>`:''}<div class="grid" id="grid">${pages.items.size ? tvCatalogCards([...pages.items.values()],sort) : skel(14)}</div></div>`;
+  const initialFocus = document.activeElement;
   if($('#sectionHighlights'))tvMountHighlights($('#sectionHighlights'),sec,t);
   if (pages.items.size) { hookImages($('#grid')); enrichCards(); }
   else { pages.done = false; await loadMore(t, true); }
-  if (alive(t)) { const c = $('#sectionHighlights') ? $('[data-flt="sort"]') : $('#grid .card'); (c || $('#grid [data-catalog-retry]') || $('.chip.on'))?.focus({ preventScroll: true }); }
+  if (alive(t) && document.activeElement === initialFocus) {
+    const c = $('#sectionHighlights') ? $('[data-flt="sort"]') : $('#grid .card');
+    (c || $('#grid [data-catalog-retry]') || $('.chip.on'))?.focus({ preventScroll: true });
+  }
 }
-const tvCatalogCards = (items,sort) => items.map(it => cardHTML(it,'g:' + it.id,{orig:true,imdbFirst:sort === 'imdb'})).join('');
+const tvCatalogCards = (items,sort) => items.map(it => cardHTML(it,'g:' + it.id,{orig:true,lazy:true,imdbFirst:sort === 'imdb'})).join('');
 async function loadMore(t, first) {
   const state = secState, {pages} = state;
   if (!pages || state.loading || pages.done) return;
@@ -945,13 +1053,21 @@ async function loadMore(t, first) {
     }
   }
   state.loading = false;
+  // В первой выдаче обычно лишь четыре ряда. Если пользователь задержался
+  // на странице, заполняем следующий экран до первого быстрого пролистывания.
+  if (first && added && !pages.done && pages.items.size <= 35) {
+    const page = pages.page;
+    setTimeout(() => {
+      if (alive(t) && secState === state && pages.page === page && !document.hidden &&
+          !window.tvMotionActive?.() && !playerOpen() && !window.npActive?.()) loadMore(t, false);
+    }, 950);
+  }
 }
 function appendCatalogItems(items,{pages,sort}) {
   const grid = $('#grid'), fresh = [];
   if (!pages.items.size) grid.innerHTML = '';
   for (const item of items) if (item.id && !pages.items.has(String(item.id))) { pages.items.set(String(item.id),item); fresh.push(item); }
-  grid.insertAdjacentHTML('beforeend',tvCatalogCards(fresh,sort));
-  hookImages(grid);
+  appendPosterCards(grid, tvCatalogCards(fresh,sort));
   return fresh.length;
 }
 function tvCatalogRetry(keep,label,message = '') {
@@ -1006,7 +1122,7 @@ async function renderSearch(r, token) {
     const key = value => String(value || '').toLowerCase().replace(/ё/g,'е').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
     const needle = key(query);
     const same = item => [item.name,item.origin_name].some(name => key(name) === needle);
-    const cards = items => items.map(it => cardHTML(it, 's:' + it.id)).join('');
+    const cards = items => items.map(it => cardHTML(it, 's:' + it.id, {lazy:true})).join('');
     const personCards = items => items.map(person => '<div class="person f" tabindex="-1" data-tmdbp="' +
       esc(person.id) + '" data-k="pe' + esc(person.id) + '"><div class="pha">' +
       (person.photo ? '<img loading="lazy" src="' + esc(person.photo) + '" alt="">' : '<span>' + esc((person.name || '?')[0]) + '</span>') +
@@ -1159,6 +1275,18 @@ function seasonsOf(d) {
   const e = d.episodes; if (!e || typeof e !== 'object') return [];
   return Object.keys(e).sort((a, b) => a - b).map((k) => ({ season: k, episodes: [...e[k]].sort((a, b) => a - b) }));   // источник иногда отдаёт серии вперемешку (у «Очень странных дел» 5-й сезон: 8,7,6,…,1,9)
 }
+// Спецвыпуск 0 остаётся в списке и в истории. Для первого запуска сериала
+// выбираем первую обычную серию, даже если нумерация начинается с пропуска.
+function tvDetailStart(d, seasons, requestedSeason) {
+  const last = S.history.find(h => String(h.id) === String(d.id));
+  const selected = seasons.find(s => String(s.season) === String(requestedSeason ?? last?.season)) || seasons[0];
+  if (!selected) return {last};
+  const {season:s0, episodes} = selected;
+  const saved = String(last?.season) === String(s0) ? last?.episode : null;
+  const regular = !d._ao && [3,5].includes(Number(d.type));
+  const first = regular ? episodes.find(ep => Number(ep) > 0) : undefined;
+  return {last, s0, e0:saved ?? first ?? episodes[0]};
+}
 let det = null;
 async function renderDetails(r, t) {
   view.innerHTML = '<div class="empty"><div class="spin"></div></div>';
@@ -1166,9 +1294,7 @@ async function renderDetails(r, t) {
   if (!alive(t)) return;
   const inf = d.info || {};
   const seasons = seasonsOf(d), serial = seasons.length > 0;
-  const last = S.history.find((h) => h.id === d.id);
-  let s0 = seasons[0]?.season, e0 = seasons[0]?.episodes[0];
-  if (serial && last?.season && seasons.find((x) => x.season == last.season)) { s0 = last.season; e0 = last.episode; }
+  const {last, s0, e0} = tvDetailStart(d, seasons);
   const rsm = resumeInfo(d.id, serial ? s0 : null, serial ? e0 : null);
   const kp = Number(d.kp_rating) || 0, im = Number(d.imdb_rating) || 0;
   det = { d, seasons, serial, s0, e0 };
@@ -1222,7 +1348,11 @@ async function tmdbTitleInfo(identity) {
   const directors = [...new Map((x.aggregate_credits?.crew || x.credits?.crew || []).filter(p => p.id && (p.job === 'Director' || p.jobs?.some(j => j.job === 'Director'))).map(p => [p.id,credit(p)])).values()];
   const runtime = x.runtime || x.episode_run_time?.[0];
   const seasons = (x.seasons || []).filter(s => s.season_number > 0 && s.episode_count > 0);
-  return {...card, parts:[], _tmdb:x, episodes:Object.fromEntries(seasons.map(s => [s.season_number,Array.from({length:s.episode_count},(_,i)=>i+1)])), people:{actors,directors}, info:{description:overview || '',name_eng:card.origin_name, time:runtime ? runtime + ' мин.' : '', country:(x.production_countries || []).map(c => c.name),genre:(x.genres || []).map(g => g.name), premier:card.date, director:directors.map(p => p.name)}};
+  return {...card, parts:[], _tmdb:x, episodes:Object.fromEntries(seasons.map(s => [s.season_number,Array.from({length:s.episode_count},(_,i)=>i+1)])), people:{actors,directors}, info:{description:overview || '',name_eng:card.origin_name, time:runtime ? runtime + ' мин.' : '', country:(x.production_countries || []).map(c => {
+    const code = c?.iso_3166_1;
+    const label = /^[A-Z]{2}$/.test(code) && typeof tvRegion === 'function' && tvRegion(code);
+    return label && label !== code ? label : c?.name;
+  }).filter(Boolean),genre:(x.genres || []).map(g => g.name), premier:card.date, director:directors.map(p => p.name)}};
 }
 async function tmdbLumaSource(d) {
   const titleKey = value => String(value || '').toLowerCase().replace(/ё/g,'е').normalize('NFKC').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
@@ -1591,6 +1721,7 @@ function dlg(html) { const m = $('#modal'); if (route.name === 'settings' && m.c
 function closeDlg() { window.__in?.ins?.forEach(i=>{if(i.type==='password')i.value='';}); window.__in=null; const modal=$('#modal'),character=modal.dataset.returnCharacter,returnGenre=modal.dataset.returnGenre,returnSettings=modal.dataset.returnSettings;delete modal.dataset.returnCharacter;delete modal.dataset.returnGenre;delete modal.dataset.returnSettings;modal.classList.add('hidden'); if (playerOpen()) plFrame.focus(); else if(returnSettings && route.name==='settings') $$('.f',view).find(x=>x.dataset.k===returnSettings)?.focus({preventScroll:true}); else if(returnGenre) $$('.f',view).find(x=>x.dataset.k===returnGenre)?.focus({preventScroll:true}); else if(character!==undefined) ($(`[data-character="${character}"]`)||$('[data-dtab="characters"]'))?.focus({preventScroll:true}); }
 
 window.lumaBack = () => {
+  if (window.tvVodBack?.()) return true;
   if (window.npBack && window.npBack()) return true;
   if (window.lightboxBack && window.lightboxBack()) return true;
   if (window.trailerBack && window.trailerBack()) return true;
@@ -1694,14 +1825,18 @@ document.addEventListener('click', async (e) => {
   else if (act === 'aoReserve') { const {d,seasons,serial,s0,e0}=det; openAnimeReserve(d,seasons,serial?s0:null,serial?e0:1); }
   else if (act === 'vk') { const {d,seasons,serial,s0,e0}=det; chooseVk(d,seasons,serial?s0:null,serial?e0:null); }
   else if (act === 'rutube') { const {d,seasons,serial,s0,e0}=det; chooseRutube(d,seasons,serial?s0:null,serial?e0:null); }
+  else if (act === 'source') {
+    const {d,seasons,serial,s0,e0}=det;
+    tvOpenVodSources(d,seasons,serial?s0:null,serial?e0:null);
+  }
   else if (act === 'mainPlayer') { const {d,seasons,serial,s0,e0}=det; if (!tmdbLumaPlayable(d,s0,e0)) return; delete d._rutube; delete d._vk; playItem(d,seasons,serial?s0:null,serial?e0:null); }
-  else if (act === 'watch') {
+  else if (act === 'watch' || act === 'start') {
     const { d, seasons, serial, s0, e0 } = det;
     const season = serial ? s0 : null, episode = serial ? e0 : null;
-    if (d._tmdb && !d._vk && !d._rutube && !tmdbLumaPlayable(d,season,episode)) tvEpisodeSources(d,seasons,season,episode);
-    else playItem(d,seasons,season,episode);
+    const opts = { fromStart: act === 'start' };
+    if (d._tmdb && !d._vk && !d._rutube && !tmdbLumaPlayable(d,season,episode)) tvEpisodeSources(d,seasons,season,episode,opts);
+    else playItem(d,seasons,season,episode,opts);
   }
-  else if (act === 'start') { const { d, seasons, serial, s0, e0 } = det; playItem(d, seasons, serial ? s0 : null, serial ? e0 : null, { fromStart: true }); }
   else if (act === 'fav') { const on = toggleFav(det.d); el.classList.toggle('on', on); el.querySelector('span').textContent = on ? 'В избранном' : 'В избранное'; }
   else if (act === 'import') go('import');
   else if (act === 'impback') { stopImport(); if (!back()) topLevel('settings'); }
@@ -1710,22 +1845,84 @@ document.addEventListener('click', async (e) => {
 
 /* ================= пульт: перемещение фокуса ================= */
 const visible = (el) => el.offsetParent !== null || el.getClientRects().length > 0;
+// Соседи в обычном ряду или сетке известны без измерения всей страницы.
+// Нестандартные границы (вкладки, заголовок с кнопкой, меню) остаются у move().
+function cardNeighbor(cur, dir) {
+  const row = cur.parentElement;
+  if (!row) return null;
+  const horizontal = dir === 'left' || dir === 'right';
+  const columns = row.id === 'dEps' ? 5 : row.id === 'grid' || row.id === 'platformGrid' ? 7 : 0;
+  if (columns && (columns === 5 || cur.classList.contains('card'))) {
+    const items = row.children, i = Array.prototype.indexOf.call(items, cur);
+    const j = dir === 'left' ? i - 1 : dir === 'right' ? i + 1 :
+      dir === 'up' ? i - columns : Math.min(i + columns, items.length - 1);
+    if (j < 0 || j >= items.length || (Math.floor(i / columns) === Math.floor(j / columns)) !== horizontal) return null;
+    return items[j].matches('.f') && visible(items[j]) ? items[j] : null;
+  }
+  const scroller = row.classList.contains('track-items') ? row.parentElement : row;
+  if (horizontal && (scroller.classList.contains('track') || row.matches?.('.dtabs,.seasons,.htabs,.genrow,.types'))) {
+    const next = dir === 'left' ? cur.previousElementSibling : cur.nextElementSibling;
+    return next?.matches('.f') && visible(next) ? next : null;
+  }
+  if (horizontal || !scroller.classList.contains('track') || !cur.classList.contains('card')) return null;
+  const section = scroller.parentElement;
+  if (!section?.matches('.sec') || (dir === 'up' && section.querySelector(':scope > .f'))) return null;
+  const other = dir === 'up' ? section.previousElementSibling : section.nextElementSibling;
+  if (!other?.matches('.sec') || (dir === 'down' && other.querySelector(':scope > .f'))) return null;
+  const track = other.querySelector(':scope > .track');
+  const items = track?.firstElementChild?.classList.contains('track-items') ? track.firstElementChild : track;
+  const first = items?.firstElementChild;
+  if (!first?.matches('.card.f') || !visible(first)) return null;
+  // Каждый ряд прокручен по горизонтали независимо. Сохраняем столбец на экране.
+  const step = (first.nextElementSibling?.offsetLeft || 0) - first.offsetLeft;
+  if (step <= 0) return first;
+  const x = cur.offsetLeft - scroller.scrollLeft + track.scrollLeft;
+  const index = Math.max(0, Math.min(items.children.length - 1, Math.round((x - first.offsetLeft) / step)));
+  const next = items.children[index];
+  return next.matches('.card.f') && visible(next) ? next : null;
+}
+let navigationUntil = 0;
+window.tvMotionActive = () => performance.now() < navigationUntil;
 function move(dir) {
+  navigationUntil = performance.now() + 320;
   const tvl = $('#tvList'), tvg = $('#tvProg');
   const npm = window.npActive && window.npActive() ? ($('#npNext') && !$('#npNext').classList.contains('hidden') ? $('#npNext') : $('#npMenu') && !$('#npMenu').classList.contains('hidden') ? $('#npMenu') : $('#np')) : null;
   const scope = npm ? npm : (tvg && !tvg.classList.contains('hidden')) ? tvg : !$('#modal').classList.contains('hidden') ? $('#modal') : !$('#plPick').classList.contains('hidden') ? $('#plPick') : (tvl && !tvl.classList.contains('hidden')) ? tvl : document.body;
   const cur = document.activeElement?.classList?.contains('f') ? document.activeElement : null;
-  const list = $$('.f', scope).filter(visible);
-  if (!cur) { list[0]?.focus({ preventScroll: true }); return; }
-  if (cur.closest('#rail') && dir === 'right' && scope === document.body) {
-    const el = lastContent && $$('.f', view).find((x) => x.dataset.k === lastContent);
-    const target = el || $('.f', view);
-    if (target) { target.focus({ preventScroll: true }); return; }
+  if (cur && scope === document.body && view.contains(cur)) {
+    const next = cardNeighbor(cur, dir);
+    if (next) { next.focus({preventScroll:true}); return; }
   }
+  const inRail = !!cur?.closest('#rail');
+  if (scope === document.body && inRail) {
+    if (dir === 'right') {
+      const el = lastContent && $$('.f', view).find((x) => x.dataset.k === lastContent);
+      (el || $('.f', view))?.focus({ preventScroll: true });
+      return;
+    }
+    if (dir === 'left') return;
+  }
+  if (cur && scope === document.body && route.name === 'details') {
+    // уровни: жанры → кнопки → вкладки → содержимое; вниз и вверх идут на соседний уровень, а не на ближайший по геометрии
+    const tab = $('#dTabs .chip.on') || $('#dTabs .chip');
+    if (dir === 'down') {
+      if (cur.closest('.genres')) { const w = $('.btns [data-act=watch]') || $('.btns .f'); if (w) { w.focus({ preventScroll: true }); return; } }
+      else if (cur.closest('.btns')) { if (tab) { tab.focus({ preventScroll: true }); return; } }
+      else if (cur.closest('#dTabs')) { const f = $('#dPanel .f'); if (f) { f.focus({ preventScroll: true }); return; } }
+    } else if (dir === 'up') {
+      if (cur.closest('#dTabs')) { const w = $('.btns [data-act=watch]') || $('.btns .f'); if (w) { w.focus({ preventScroll: true }); return; } }
+      if (cur.closest('.btns')) { const g = $('.genres .f'); if (g) { g.focus({ preventScroll: true }); return; } }
+    }
+  }
+  // ◀ на кнопке «Смотреть» листает баннер назад (как ▶ на «Подробнее» вперёд); в левое меню можно перейти кнопкой «Назад» или ◀ из рядов ниже
+  if (cur && dir === 'left' && cur.dataset.hero === 'watch' && HERO.items.length > 1) { heroSlide(-1); return; }
+  if (cur && dir === 'up' && cur.closest('.hbtns') && $('.htab.on')) { $('.htab.on').focus({ preventScroll: true }); return; }
+  if (cur && dir === 'down' && cur.closest('.htabs')) { const w = $('#hero [data-hero=watch]'); if (w) { w.focus({ preventScroll: true }); return; } }
+  const list = $$('.f', inRail && scope === document.body ? $('#rail') : scope).filter(visible);
+  if (!cur) { list[0]?.focus({ preventScroll: true }); return; }
   const a = cur.getBoundingClientRect();
   const acx = a.left + a.width / 2, acy = a.top + a.height / 2;
   let best = null, bs = Infinity;
-  const inRail = !!cur.closest('#rail');
   for (const el of list) {
     if (el === cur) continue;
     if (scope === document.body) { const r = !!el.closest('#rail'); if (inRail ? !r : (r && dir !== 'left')) continue; }   // меню доступно только стрелкой влево
@@ -1740,30 +1937,18 @@ function move(dir) {
     const s = prim + perp * 4 + off * 0.3;
     if (s < bs) { bs = s; best = el; }
   }
-  if (route.name === 'details' && scope === document.body) {
-    // уровни: жанры → кнопки → вкладки → содержимое; вниз и вверх идут на соседний уровень, а не на ближайший по геометрии
+  if (dir === 'up' && route.name === 'details' && scope === document.body &&
+      cur.closest('#dPanel') && !best?.closest('#dPanel')) {
     const tab = $('#dTabs .chip.on') || $('#dTabs .chip');
-    if (dir === 'down') {
-      if (cur.closest('.genres')) { const w = $('.btns [data-act=watch]') || $('.btns .f'); if (w) { w.focus({ preventScroll: true }); return; } }
-      else if (cur.closest('.btns')) { if (tab) { tab.focus({ preventScroll: true }); return; } }
-      else if (cur.closest('#dTabs')) { const f = $('#dPanel .f'); if (f) { f.focus({ preventScroll: true }); return; } }
-    } else if (dir === 'up') {
-      if (cur.closest('#dPanel') && best && !best.closest('#dPanel') && tab) { tab.focus({ preventScroll: true }); return; }
-      if (cur.closest('#dPanel') && !best && tab) { tab.focus({ preventScroll: true }); return; }
-      if (cur.closest('#dTabs')) { const w = $('.btns [data-act=watch]') || $('.btns .f'); if (w) { w.focus({ preventScroll: true }); return; } }
-      if (cur.closest('.btns')) { const g = $('.genres .f'); if (g) { g.focus({ preventScroll: true }); return; } }
-    }
+    if (tab) { tab.focus({ preventScroll: true }); return; }
   }
-  // ◀ на кнопке «Смотреть» листает баннер назад (как ▶ на «Подробнее» вперёд); в левое меню можно перейти кнопкой «Назад» или ◀ из рядов ниже
-  if (dir === 'left' && cur.dataset.hero === 'watch' && HERO.items.length > 1) { heroSlide(-1); return; }
-  if (dir === 'up' && cur.closest('.hbtns') && $('.htab.on')) { $('.htab.on').focus({ preventScroll: true }); return; }
-  if (dir === 'down' && cur.closest('.htabs')) { const w = $('#hero [data-hero=watch]'); if (w) { w.focus({ preventScroll: true }); return; } }
   if (dir === 'left' && !inRail && scope === document.body && (!best || best.closest('#rail'))) { focusRail(); return; }
   if (dir === 'right' && scope === document.body && cur.dataset.hero === 'more' && (!best || !best.closest('.hero'))) { heroSlide(1); return; }
   if (best) best.focus({ preventScroll: true });
 }
 
 document.addEventListener('keydown', (e) => {
+  if (window.tvVodKey?.(e)) return;
   if (window.npActive && window.npActive()) {
     if (e.key === 'Escape' || e.key === 'Backspace') { e.preventDefault(); lumaBack(); return; }
     if (window.npKey(e)) return;
@@ -1803,24 +1988,86 @@ function hScroller(el) {
   }
   return null;
 }
+// В WebView повторный smooth-scroll начинается с разгона на каждом нажатии.
+// На длинной серии нажатий это оставляло фокус далеко за пределами экрана.
+// Для каждой оси держим одну цель и заканчиваем движение за один короткий шаг.
+const focusScrolls = new WeakMap();
+function stopFocusScroll(box) {
+  const running = focusScrolls.get(box);
+  if (running?.animation) running.animation.cancel();
+  else if (running) cancelAnimationFrame(running.frame);
+  focusScrolls.delete(box);
+}
+// При удержании видимая позиция отличается от уже установленной scrollTop.
+// Берём смещение из эффекта с учётом easing, без дополнительного layout.
+function focusOffset(box) {
+  const motion = focusScrolls.get(box);
+  if (!motion?.animation) return 0;
+  return motion.delta * (1 - (motion.animation.effect.getComputedTiming().progress ?? 0));
+}
+function scrollFocusTo(box, target, instant) {
+  const vertical = box === view, axis = vertical ? 'scrollTop' : 'scrollLeft';
+  const pending = focusScrolls.get(box);
+  const goal = Math.max(0, Math.round(target));
+  if (!instant && pending?.goal === goal) return;
+  const from = box[axis] - focusOffset(box);
+  stopFocusScroll(box);
+  const limit = vertical ? box.scrollHeight - box.clientHeight : box.scrollWidth - box.clientWidth;
+  const to = Math.min(goal, Math.max(0, limit));
+  if (instant || Math.abs(to - from) < 3) { box[axis] = to; return; }
+  const start = performance.now();
+  const length = pending ? Math.min(174, Math.max(105, (start - pending.start) * 1.35)) : 218;
+  const motion = {to, goal, start};
+  focusScrolls.set(box, motion);
+  // На Mi TV покадровая запись в scrollTop из JS пропускает кадры даже при
+  // ровном requestAnimationFrame. Сдвигаем единый слой страницы или ряда.
+  const layer = box.firstElementChild;
+  if (box.childElementCount === 1 && layer?.animate && layer.classList.contains(vertical ? 'page' : 'track-items')) {
+    box[axis] = to;
+    const delta = motion.delta = to - from;
+    const transform = vertical ? 'translate3d(0,' + delta + 'px,0)' : 'translate3d(' + delta + 'px,0,0)';
+    const animation = motion.animation = layer.animate([{transform}, {transform:'translate3d(0,0,0)'}],
+      {duration:length, easing:'cubic-bezier(.20,.65,.27,1)'});
+    if (document.timeline?.currentTime != null) animation.startTime = document.timeline.currentTime;
+    animation.onfinish = () => {
+      if (focusScrolls.get(box) === motion) focusScrolls.delete(box);
+    };
+    return;
+  }
+  // Вкладки и другие контейнеры с несколькими непосредственными детьми.
+  function tick(now) {
+    if (!box.isConnected) { focusScrolls.delete(box); return; }
+    const p = Math.min(1, Math.max(0, (now - start) / length));
+    box[axis] = Math.round(from + (to - from) * (1 - (1 - p) ** 3));
+    if (p < 1) motion.frame = requestAnimationFrame(tick);
+    else focusScrolls.delete(box);
+  }
+  motion.frame = requestAnimationFrame(tick);
+}
 function ensureVisible(el, instant) {
   if (el.closest('#modal, #npMenu')) { el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); return; }
   if (el.closest('#tvList, #tvProg')) { el.scrollIntoView({ block: 'nearest' }); return; }
-  if (el.closest('.hero, #dTabs')) { view.scrollTo({ top: 0, behavior: instant ? 'auto' : 'smooth' }); return; }
-  const sr = stage.getBoundingClientRect();
-  const track = hScroller(el);
-  const beh = instant ? 'auto' : 'smooth';
-  if (track && el.closest('#view')) {
-    const r = el.getBoundingClientRect(), x = (r.left - sr.left) / SC, w = r.width / SC;
-    if (x + w > 1920 - 70) track.scrollTo({ left: track.scrollLeft + (x + w - (1920 - 70)), behavior: beh });
-    else if (x < RAIL + 48) track.scrollTo({ left: track.scrollLeft - (RAIL + 48 - x) - 20, behavior: beh });
-  }
-  if (!el.closest('#view')) return;
+  if (!view.contains(el)) return;
+  if (el.closest('.hero')) { scrollFocusTo(view, 0, instant); return; }
   const sec = el.closest('.sec');
-  if (sec) { const top = sec.offsetTop - 118; if (Math.abs(view.scrollTop - top) > 6) view.scrollTo({ top: Math.max(0, top), behavior: beh }); return; }
-  const r = el.getBoundingClientRect(), y = (r.top - sr.top) / SC, h = r.height / SC;
-  if (y < 140) view.scrollTo({ top: view.scrollTop + y - 160, behavior: beh });
-  else if (y + h > 1040) view.scrollTo({ top: view.scrollTop + (y + h - 1010), behavior: beh });
+  const parent = el.parentElement;
+  const track = parent.classList.contains('track-items') ? parent.parentElement :
+    parent.classList.contains('track') ? parent : hScroller(el);
+  const r = el.getBoundingClientRect(), sr = stage.getBoundingClientRect();
+  if (track) {
+    const x = track.scrollLeft - focusOffset(track) + (r.left - sr.left) / SC, w = r.width / SC;
+    const goal = focusScrolls.get(track)?.to ?? track.scrollLeft;
+    if (x + w - goal > 1920 - 70) scrollFocusTo(track, x + w - (1920 - 70), instant);
+    else if (x - goal < RAIL + 48) scrollFocusTo(track, x - (RAIL + 48) - 20, instant);
+    else if (instant) scrollFocusTo(track, goal, true);
+  }
+  if (el.closest('#dTabs')) { scrollFocusTo(view, 0, instant); return; }
+  if (sec) { scrollFocusTo(view, sec.offsetTop - 118, instant); return; }
+  const y = view.scrollTop - focusOffset(view) + (r.top - sr.top) / SC, h = r.height / SC;
+  const goal = focusScrolls.get(view)?.to ?? view.scrollTop;
+  if (y - goal < 140) scrollFocusTo(view, y - 160, instant);
+  else if (y + h - goal > 1040) scrollFocusTo(view, y + h - 1010, instant);
+  else if (instant) scrollFocusTo(view, goal, true);
 }
 document.addEventListener('focusin', (e) => {
   const el = e.target.closest?.('.f'); if (!el) return;
@@ -1828,13 +2075,12 @@ document.addEventListener('focusin', (e) => {
   if (el.closest('#view') && el.dataset.k) lastContent = el.dataset.k;
   if (el.classList.contains('shot')) { const b = $('#dbg'); if (b) { const im = new Image(); im.onload = () => { b.style.backgroundImage = `url("${el.dataset.bg}")`; }; im.src = el.dataset.bg; } }
   if (el.classList.contains('card') && el.closest('#grid')) {
-    const cards = $$('#grid .card'); if (cards.length - cards.indexOf(el) <= 10) loadMore(renderToken, false);
+    if (el.matches(':nth-last-child(-n+18)')) loadMore(renderToken, false);
   }
 });
 
 /* ================= старт ================= */
 const optGet = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } };
-if (optGet('luma.tv.aurora', '1') === '0') document.body.classList.add('noaurora');
 // часы в плеере: '0' выкл, '1' только с панелью управления, '2' всегда
 function pclockApply(v) { document.body.classList.toggle('nopclk', v === '0'); document.body.classList.toggle('pclk-always', v === '2'); }
 pclockApply(optGet('luma.tv.pclock', '1'));

@@ -109,7 +109,7 @@ window.lumaFilePicked = async (json) => {
 };
 
 /* ---------- экран ---------- */
-const ST_SECTIONS = [['sync', 'Google-аккаунт', 'sync', 'Не подключено'], ['lan', 'Wi-Fi сеть', 'tv', 'ПК и телефон'], ['keys', 'Сервисы и ключи', 'key', 'TMDB, OMDb, Trakt, MDBList'], ['channels', 'Каналы', 'live', 'Плейлисты'], ['torrents', 'Торренты', 'magnet', 'TorrServe'], ['look', 'Оформление', 'film', 'Заставка и фон'], ['data', 'Данные', 'trash', 'История и кэш'], ['upd', 'Обновления', 'refresh', 'Версия приложения'], ['about', 'О приложении', 'info', 'Luma TV']];
+const ST_SECTIONS = [['sync', 'Google-аккаунт', 'sync', 'Не подключено'], ['lan', 'Сеть Wi‑Fi', 'tv', 'ПК и телефон'], ['keys', 'Сервисы и ключи', 'key', 'TMDB, OMDb, Trakt, MDBList'], ['channels', 'Каналы', 'live', 'Плейлисты'], ['torrents', 'Торренты', 'magnet', 'TorrServe'], ['look', 'Оформление', 'film', 'Заставка и фон'], ['data', 'Данные', 'trash', 'История и кэш'], ['upd', 'Обновления', 'refresh', 'Версия приложения'], ['about', 'О приложении', 'info', 'Luma TV']];
 let stCur = 'sync';
 function renderSettings3(r, t) {
   stCur = r.sec || stCur || 'sync';
@@ -155,8 +155,7 @@ function paintPane(focusPane = false) {
        <button class="srow f" tabindex="-1" data-sact="opt:backgroundTrailers" data-k="o:backgroundTrailers"><span class="sri">${ico('trailer')}</span><span><b>Трейлеры на фоне</b><small>Тихое видео Rutube на странице фильма или сериала</small></span><i>${on('luma.tv.backgroundTrailers')?'Вкл':'Выкл'}</i></button>
        <button class="srow f" tabindex="-1" data-sact="opt:personalHome" data-k="o:personalHome"><span class="sri">${ico('heart')}</span><span><b>Подборки из библиотеки на главной</b><small>Непросмотренное из избранного и ближайшие серии</small></span><i>${optGet('luma.tv.personalHome','0')==='1'?'Вкл':'Выкл'}</i></button>
        <button class="srow f" tabindex="-1" data-sact="opt:autoSkipOpening" data-k="o:autoSkipOpening"><span class="sri">${ico('play')}</span><span><b>Автоматически пропускать опенинг</b><small>Только когда известны точные отметки заставки</small></span><i>${optGet('luma.tv.autoSkipOpening','0')==='1'?'Вкл':'Выкл'}</i></button>
-       <button class="srow f" tabindex="-1" data-sact="opt:autoSkipEnding" data-k="o:autoSkipEnding"><span class="sri">${ico('play')}</span><span><b>Автоматически пропускать эндинг</b><small>Только когда известны точные отметки концовки</small></span><i>${optGet('luma.tv.autoSkipEnding','0')==='1'?'Вкл':'Выкл'}</i></button>
-       <button class="srow f" tabindex="-1" data-sact="opt:aurora" data-k="o:aurora"><span class="sri">${ico('star')}</span><span><b>Анимированный фон</b><small>Медленное тёмное переливание за каталогом</small></span><i>${on('luma.tv.aurora') ? 'Вкл' : 'Выкл'}</i></button>`;
+       <button class="srow f" tabindex="-1" data-sact="opt:autoSkipEnding" data-k="o:autoSkipEnding"><span class="sri">${ico('play')}</span><span><b>Автоматически пропускать эндинг</b><small>Только когда известны точные отметки концовки</small></span><i>${optGet('luma.tv.autoSkipEnding','0')==='1'?'Вкл':'Выкл'}</i></button>`;
   } else if (stCur === 'data') {
     p.innerHTML = card('trash', 'Данные на этом ТВ', 'История и прогресс хранятся только на ТВ. Избранное и подборки можно синхронизировать с ПК.') +
       `<button class="srow f" tabindex="-1" data-sact="clearhist" data-k="d:hist"><span class="sri">${ico('trash')}</span><span><b>Очистить историю просмотров</b><small>${S.history.length} записей и место просмотра в фильмах; избранное останется</small></span><i>›</i></button>
@@ -193,7 +192,6 @@ document.addEventListener('click', (e) => {
   if (a && a.startsWith('opt:')) {
     const k = 'luma.tv.' + a.slice(4), v = optGet(k, ['opt:personalHome','opt:autoSkipOpening','opt:autoSkipEnding'].includes(a)?'0':'1') === '0' ? '1' : '0';
     try { localStorage.setItem(k, v); } catch {}
-    if (a === 'opt:aurora') document.body.classList.toggle('noaurora', v === '0');
     paintPane(); $(`[data-sact="${a}"]`)?.focus({ preventScroll: true });
     return;
   }

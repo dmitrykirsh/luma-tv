@@ -18,7 +18,7 @@ async function tvPlatformLoad(reset=false){
   if(!alive(token)||gen!==s.generation)return;s.busy=false;if(reset)grid.innerHTML='';grid.querySelector('.platform-load-error')?.remove();
   for(const r of results)if(!r.error){s.pages[r.kind].page=r.page||s.pages[r.kind].page;s.pages[r.kind].done=!!r.done;}
   const lists=results.map(r=>r.items),items=[];for(let i=0;i<Math.max(0,...lists.map(x=>x.length));i++)for(const list of lists){const it=list[i];if(it&&!s.seen.has(String(it.id))){s.seen.add(String(it.id));items.push(it);}}
-  if(items.length){grid.querySelector('.empty')?.remove();grid.insertAdjacentHTML('beforeend',items.map(x=>cardHTML(x,'platform:'+x.id,{orig:true})).join(''));hookImages(grid);}
+  if(items.length){grid.querySelector('.empty')?.remove();appendPosterCards(grid,items.map(x=>cardHTML(x,'platform:'+x.id,{orig:true,lazy:true})).join(''));}
   const failed=results.some(x=>x.error);s.done=!failed&&kinds.every(k=>s.pages[k].done);if(failed)grid.insertAdjacentHTML('beforeend','<div class="empty platform-load-error">Не удалось загрузить часть коллекции. <button class="btn f" tabindex="-1" data-platformretry="1" data-k="plat:retry">Повторить</button></div>');else if(!grid.querySelector('.card'))grid.innerHTML=s.done?'<div class="empty">Совпадения не найдены. Попробуйте другие фильтры.</div>':'<div class="empty">В этой части списка совпадений нет. <button class="btn f" tabindex="-1" data-platformretry="1" data-k="plat:retry">Искать дальше</button></div>';
   const sub=$('.platform-source-tv');if(sub)sub.textContent='Источники: TMDB и открытые каталоги оригиналов. Списки могут быть неполными; порядок — в пределах загруженной страницы.';
 }
@@ -40,4 +40,4 @@ document.addEventListener('click',e=>{const el=e.target.closest('.f');if(!el)ret
   if(!el.dataset.platformfilter)return;const k=el.dataset.platformfilter,s=tvPlatformState,options=k==='kind'?[['movie','Фильмы'],['tv','Сериалы']]:k==='genre'?TV_PLATFORM_GENRES[s.kind]:k==='sort'?TV_PLATFORM_SORT:[['','Все годы'],...Array.from({length:30},(_,i)=>{const y=String(new Date().getFullYear()-i);return [y,y];})];
   pickDlg(k==='kind'?'Тип':k==='genre'?'Жанр':k==='sort'?'Сортировка':'Год',options.map(([v,label])=>({v,label,on:s[k]===v})),o=>{s[k]=o.v;if(k==='kind')s.genre='';show({name:'platform',id:s.id},{scroll:0,focus:'plat:'+k});});
 });
-document.addEventListener('focusin',e=>{const el=e.target.closest?.('#platformGrid .card');if(!el)return;const cards=$$('#platformGrid .card');if(cards.length-cards.indexOf(el)<=10)tvPlatformLoad();});
+document.addEventListener('focusin',e=>{if(e.target.closest?.('#platformGrid .card:nth-last-child(-n+10)'))tvPlatformLoad();});

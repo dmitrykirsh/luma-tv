@@ -245,7 +245,15 @@ async function catalog({ cat = 'films', page = 1, limit = 20, sort = 'popular', 
 const info = async id => {
   const tm = tmdbCardIdentity(id);
   if (tm) return tmdbTitleInfo(tm);
-  if (!String(id).startsWith('ao:')) return api('/info/' + id, 600000);
+  if (!String(id).startsWith('ao:')) {
+    const path = '/info/' + id;
+    const item = await api(path, 600000);
+    if (!item || Array.isArray(item) || item.id == null) {
+      cache.delete(path);
+      throw new Error('Invalid title details');
+    }
+    return item;
+  }
   const c = await aoCall('info', String(id).slice(3));
   if (!c) throw new Error('AnimeOn недоступен');
   const firstVoice = c.voiceNames[0], firstLink = firstVoice && (c.voices[firstVoice][String(c.episodes[0] ?? 1)] || Object.values(c.voices[firstVoice])[0]);
@@ -782,6 +790,7 @@ window.lumaTakeLauncherLink = () => {
 
 function heroBuild(items, opt = {}) {
   const box = $('#hero'); if (!box || !items.length) { box?.remove(); return; }
+  const activeKey = box.contains(document.activeElement) ? document.activeElement.dataset.k : '';
   if (!opt.key) {   // обычный вызов: это набор «В тренде»
     feedSet('tm0', items.map((h) => ({ ...h.it, backdrop: h.bd ? TMI(h.bd, 'w1280') : '', overview: h.overview || '', genres: h.genres || [] })));
     HERO.sets.trend = items; HERO.active = 'trend';
@@ -794,6 +803,8 @@ function heroBuild(items, opt = {}) {
     <div class="hbtns"><button class="btn primary f" tabindex="-1" data-hero="watch" data-k="hero:watch">${ico('play')}Смотреть</button><button class="btn f" tabindex="-1" data-hero="more" data-k="hero:more">Подробнее</button></div></div><div class="hdots"></div>
     ${HERO.tabs.length > 1 ? `<div class="htabs">${HERO.tabs.map((x) => `<button class="htab f ${x.k === HERO.active ? 'on' : ''}" tabindex="-1" data-htab="${x.k}" data-k="htab:${x.k}">${esc(x.label)}</button>`).join('')}</div>` : ''}`;
   heroPaint(true);
+  // Поздняя загрузка праздничной вкладки заменяет кнопки баннера.
+  if (activeKey) $$('.f', box).find(el => el.dataset.k === activeKey)?.focus({ preventScroll: true });
   heroKick();
 }
 
@@ -1561,6 +1572,11 @@ function paintEps(seasonsBox, epsBox, curSeason, pref, playing) {
   seasonsBox.classList.toggle('hidden',aoSingle);
   seasonsBox.innerHTML = aoSingle?'':seasons.map((s) => `<button class="chip f ${s.season == cur.season ? 'on' : ''}" tabindex="-1" data-pk-season="${s.season}" data-pref="${pref}" data-k="${pref}s${s.season}">Сезон ${s.season}</button>`).join('');
   const seen = S.seen[d.id + ':' + cur.season] || [];
+  if (pref === 'n' || pref === 'p' || pref === 'd') {
+    if (pref === 'p') epsBox.scrollTop = 0;
+    const active = $('.chip.on', seasonsBox);
+    if (active) seasonsBox.scrollLeft = active.offsetLeft - $('.chip', seasonsBox).offsetLeft - (seasonsBox.clientWidth - active.offsetWidth) / 2;
+  }
   const last = !playing&&pref==='d'?(S.history||[]).find(h=>String(h.id)===String(d.id)||(d._ao?.slug&&h.aoSlug===d._ao.slug)):null;
   epsBox.innerHTML = cur.episodes.map((e) => {
     const completed=episodeDone(d.id,cur.season,e),opened=seen.some(x=>String(x)===String(e)),pct=completed?0:progressPct(d.id,cur.season,e),current=playing||last,isCur=!!current&&current.season==cur.season&&current.episode==e;
@@ -1669,8 +1685,8 @@ function openPick() {
   det = { d: playing.d, seasons: playing.seasons };
   const box = $('#plPick');
   box.innerHTML = `<div class="dlg"><h3>${esc(playing.d.name)}</h3><p class="sub">Выберите серию</p><div class="seasons" id="pSeasons"></div><div class="epgrid" id="pEps"></div></div>`;
-  paintEps($('#pSeasons'), $('#pEps'), playing.season, 'p', playing);
   box.classList.remove('hidden');
+  paintEps($('#pSeasons'), $('#pEps'), playing.season, 'p', playing);
   plFrame.blur(); window.focus();
   ($('#pEps .ep.cur') || $('#pEps .ep'))?.focus({ preventScroll: true });
 }
@@ -1706,7 +1722,7 @@ addEventListener('message', (e) => {
   else if (m.event === 'ended') { storeProgress(playing.key, Number(m.duration) || 1e9, Number(m.duration) || 1e9); if (playing.season) nextEpisode(1); }
 });
 window.lumaMedia = (k) => { if (window.npMedia && window.npMedia(k)) return; if (window.tvMedia && window.tvMedia(k)) return; if (playing) { if (k === 'next' && playing.season) nextEpisode(1); else if (k === 'prev' && playing.season) nextEpisode(-1); else plFrame.contentWindow?.postMessage({ lumaCmd: k }, '*'); } };
-window.lumaPause = () => { if (window.tvPause) window.tvPause(); if (playing) plFrame.contentWindow?.postMessage({ lumaCmd: 'pause' }, '*'); };
+window.lumaPause = () => { window.lumaYoutubePause?.(); if (window.tvPause) window.tvPause(); if (playing) plFrame.contentWindow?.postMessage({ lumaCmd: 'pause' }, '*'); };
 
 /* ================= общее ================= */
 let toastT = 0;
@@ -1717,8 +1733,33 @@ function toastSync(msg) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('q'); t.classList.add('on');
   clearTimeout(toastT); toastT = setTimeout(() => { t.classList.remove('on'); setTimeout(() => t.classList.remove('q'), 350); }, 2600);
 }
-function dlg(html) { const m = $('#modal'); if (route.name === 'settings' && m.classList.contains('hidden')) m.dataset.returnSettings = document.activeElement?.dataset?.k || ''; m.innerHTML = `<div class="dlg">${html}</div>`; m.classList.remove('hidden'); $('.f', m)?.focus({ preventScroll: true }); }
-function closeDlg() { window.__in?.ins?.forEach(i=>{if(i.type==='password')i.value='';}); window.__in=null; const modal=$('#modal'),character=modal.dataset.returnCharacter,returnGenre=modal.dataset.returnGenre,returnSettings=modal.dataset.returnSettings;delete modal.dataset.returnCharacter;delete modal.dataset.returnGenre;delete modal.dataset.returnSettings;modal.classList.add('hidden'); if (playerOpen()) plFrame.focus(); else if(returnSettings && route.name==='settings') $$('.f',view).find(x=>x.dataset.k===returnSettings)?.focus({preventScroll:true}); else if(returnGenre) $$('.f',view).find(x=>x.dataset.k===returnGenre)?.focus({preventScroll:true}); else if(character!==undefined) ($(`[data-character="${character}"]`)||$('[data-dtab="characters"]'))?.focus({preventScroll:true}); }
+let dialogOrigin = null;
+function rememberDialogFocus(modal) {
+  if (modal.classList.contains('hidden')) dialogOrigin = document.activeElement?.closest('.f') || null;
+}
+function dlg(html) {
+  const m = $('#modal');
+  rememberDialogFocus(m);
+  m.innerHTML = `<div class="dlg">${html}</div>`;
+  m.classList.remove('hidden');
+  $('.f', m)?.focus({ preventScroll: true });
+}
+function closeDlg() {
+  window.__in?.ins?.forEach(i => { if (i.type === 'password') i.value = ''; });
+  window.__in = null;
+  const modal = $('#modal'), origin = dialogOrigin;
+  const {returnCharacter, returnGenre} = modal.dataset;
+  dialogOrigin = null;
+  delete modal.dataset.returnCharacter;
+  delete modal.dataset.returnGenre;
+  modal.classList.add('hidden');
+  if (playerOpen()) { plFrame.focus(); return; }
+  const key = returnGenre || origin?.dataset.k;
+  const target = returnCharacter !== undefined
+    ? $(`[data-character="${returnCharacter}"]`) || $('[data-dtab="characters"]')
+    : origin?.isConnected ? origin : key && $$('.f', view).find(el => el.dataset.k === key);
+  if (target) target.focus({preventScroll: true});
+}
 
 window.lumaBack = () => {
   if (window.tvVodBack?.()) return true;
@@ -2045,7 +2086,7 @@ function scrollFocusTo(box, target, instant) {
   motion.frame = requestAnimationFrame(tick);
 }
 function ensureVisible(el, instant) {
-  if (el.closest('#modal, #npMenu')) { el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); return; }
+  if (el.closest('#modal, #npMenu, #plPick')) { el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); return; }
   if (el.closest('#tvList, #tvProg')) { el.scrollIntoView({ block: 'nearest' }); return; }
   if (!view.contains(el)) return;
   if (el.closest('.hero')) { scrollFocusTo(view, 0, instant); return; }
@@ -2090,6 +2131,9 @@ let introStarted = false, homeReady = false, introDone = false, introAt = 0;
 function introFinish() {
   if (introDone || !homeReady || Date.now() - introAt < 2850) return;
   introDone = true;
+  if (route.name === 'home' && (document.activeElement === view || document.activeElement === document.body)) {
+    focusFirst();
+  }
   const sp = $('#splash'); sp.classList.add('out'); setTimeout(() => sp.classList.add('off'), 520);
 }
 window.lumaStart = () => {
@@ -2101,9 +2145,11 @@ window.lumaStart = () => {
   setTimeout(introFinish, 2900);
 };
 setTimeout(() => { if (!introStarted) window.lumaStart(); }, 4500);   // если оболочка не подала сигнал, стартуем сами
-document.addEventListener('DOMContentLoaded', window.lumaTakeLauncherLink, { once: true });
-setTimeout(() => show({ name: 'home' }).then(() => {
+// На ТВ таймер может сработать раньше загрузки platforms.js и других модулей.
+// Первый показ должен использовать тот же набор разделов, что и возврат домой.
+document.addEventListener('DOMContentLoaded', async () => {
+  await show({ name: 'home' });
   homeReady = true; if (introStarted) introFinish();
   window.lumaTakeLauncherLink();
   feedPublish();
-}), 0);
+}, { once: true });

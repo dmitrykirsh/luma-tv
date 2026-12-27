@@ -119,7 +119,7 @@ function openTrailerWeb(t) {
 }
 
 function youtubeTrailerMessage(state, data) {
-  state.frame.contentWindow?.postMessage(JSON.stringify({ ...data, id:'trlFrame', channel:'widget' }), YOUTUBE_EMBED_ORIGIN);
+  state.frame?.contentWindow?.postMessage(JSON.stringify({ ...data, id:'trlFrame', channel:'widget' }), YOUTUBE_EMBED_ORIGIN);
 }
 
 window.addEventListener('message', event => {
@@ -138,12 +138,14 @@ window.addEventListener('message', event => {
     }
   }
   if (data?.event === 'onError') {
-    clearTimeout(state.timer); clearInterval(state.sample);
-    state.phase = 'failed';
-    youtubeTrailerStatus(state, 'YouTube не смог воспроизвести видео.', true);
+    // Code 5 can reflect a media transport failure. A private video or a
+    // disabled embed won't become available by changing the connection.
+    youtubeAttemptFailed(state, 'YouTube не смог воспроизвести видео.', Number(data.info) === 5);
     return;
   }
   if (data?.event === 'onAutoplayBlocked' && state.phase === 'loading') {
+    state.phase = 'tap';
+    clearTimeout(state.timer); clearInterval(state.sample);
     youtubeTrailerStatus(state, 'Нажмите воспроизведение в плеере.');
   }
   if (data?.event === 'onStateChange' && Number.isInteger(data.info)) state.playerState = data.info;
@@ -151,7 +153,8 @@ window.addEventListener('message', event => {
     if (Number.isInteger(data.info?.playerState)) state.playerState = data.info.playerState;
     if (Number.isFinite(data.info?.currentTime)) state.currentTime = data.info.currentTime;
   }
-  if (state.phase !== 'ready' && state.playerState === 1 && state.currentTime > 0.2) {
+  if (state.phase !== 'ready' && state.playerState === 1 && state.currentTime > 0.2
+      && (!state.profiles || state.profiles.playing(state.currentTime))) {
     clearTimeout(state.timer); clearInterval(state.sample);
     state.phase = 'ready';
     if (document.activeElement === $('#trlRetry')) state.frame.focus();
@@ -173,7 +176,7 @@ function openYoutubeTrailer(id, returnFocus = document.activeElement) {
   if (!/^[A-Za-z0-9_-]{11}$/.test(String(id || ''))) return;
   if (window.trailerOpen()) closeTrailer();
   const box = trailerSurface();
-  const state = { id, request: ++youtubeTrailerSequence, route, returnFocus, phase:'prepare', timer:0, sample:0 };
+  const state = { id, route, returnFocus, profiles:window.lumaYoutubeProfiles?.(), timer:0, sample:0 };
   youtubeTrailer = state;
   box.innerHTML = `<div id="trlStatus" tabindex="-1"><span id="trlStatusText" role="status"></span><button type="button" id="trlRetry" class="btn f hidden">Повторить</button></div>
     ${NATIVE?.openYoutube ? '<button type="button" id="ytExternal" class="btn f">Открыть в YouTube</button>' : ''}`;
@@ -189,53 +192,87 @@ function openYoutubeTrailer(id, returnFocus = document.activeElement) {
     targets[i < 0 ? 0 : (i + direction + targets.length) % targets.length].focus();
     event.preventDefault();
   };
-  youtubeTrailerStatus(state, 'Подключаем YouTube…');
+  startYoutubeAttempt(state);
+}
+
+function youtubeAttemptFailed(state, message, transient = true) {
+  if (!youtubeTrailerActive(state) || state.phase === 'failed') return;
+  clearTimeout(state.timer); clearInterval(state.sample);
+  if (transient && state.phase !== 'tap' && state.profiles?.next()) {
+    startYoutubeAttempt(state);
+    return;
+  }
+  state.phase = 'failed';
+  NATIVE?.clearYoutubeEmbed?.();
+  youtubeTrailerStatus(state, message, true);
+}
+
+function startYoutubeAttempt(state) {
+  const { id, profiles } = state;
+  const request = ++youtubeTrailerSequence;
+  state.frame?.remove();
+  Object.assign(state, { request, phase:'prepare', profile:profiles?.current ?? 0,
+    frame:null, subscribed:false, playerState:null, currentTime:0 });
+  state.connectText = profiles?.attempt > 1
+    ? `Проверяем другое подключение · ${profiles.attempt} из ${profiles.count}` : '';
+  youtubeTrailerStatus(state, state.connectText || 'Подключаем YouTube…');
   $('#trlStatus').focus({ preventScroll: true });
   state.timer = setTimeout(() => {
-    if (!youtubeTrailerActive(state) || state.phase !== 'prepare') return;
-    state.phase = 'failed';
-    NATIVE?.clearYoutubeEmbed?.();
-    youtubeTrailerStatus(state, 'YouTube не подключился за 8 секунд.', true);
-  }, YOUTUBE_PREPARE_TIMEOUT);
-  if (NATIVE?.prepareYoutubeTrailer) NATIVE.prepareYoutubeTrailer(id, state.request);
-  else if (NATIVE?.prepareYoutubeEmbed) NATIVE.prepareYoutubeEmbed(id);
-  else window.lumaYoutubeEmbedReady(id, false, state.request);
+    if (request === state.request && state.phase === 'prepare')
+      youtubeAttemptFailed(state, 'Не удалось подключить YouTube.');
+  }, profiles?.timeout(YOUTUBE_PREPARE_TIMEOUT) ?? YOUTUBE_PREPARE_TIMEOUT);
+  try {
+    if (profiles) NATIVE.prepareYoutubeProfile(id, request, state.profile);
+    else if (NATIVE?.prepareYoutubeTrailer) NATIVE.prepareYoutubeTrailer(id, request);
+    else if (NATIVE?.prepareYoutubeEmbed) NATIVE.prepareYoutubeEmbed(id);
+    else window.lumaYoutubeEmbedReady(id, false, request);
+  } catch { window.lumaYoutubeEmbedReady(id, false, request); }
 }
 
 window.lumaYoutubeNetworkError = request => {
   const state = youtubeTrailer;
   if (!state || request !== state.request || !youtubeTrailerActive(state) || !['loading','slow'].includes(state.phase)) return;
-  clearTimeout(state.timer); clearInterval(state.sample);
-  state.phase = 'failed';
-  youtubeTrailerStatus(state, 'Не удалось загрузить плеер YouTube. Проверьте подключение и повторите попытку.', true);
+  youtubeAttemptFailed(state, 'Не удалось загрузить плеер YouTube. Проверьте подключение и повторите попытку.');
 };
 
 window.lumaYoutubeEmbedReady = (id, ok, request) => {
   const state = youtubeTrailer;
-  if (!state || state.id !== id || (request && request !== state.request) || state.phase !== 'prepare' || !youtubeTrailerActive(state)) return;
+  if (!state || state.id !== id || ((state.profiles || request) && request !== state.request) || state.phase !== 'prepare' || !youtubeTrailerActive(state)) return;
   clearTimeout(state.timer);
-  if (!ok) {
-    state.phase = 'failed';
-    youtubeTrailerStatus(state, 'Не удалось подключить YouTube.', true);
-    return;
-  }
+  if (!ok) return youtubeAttemptFailed(state, 'Не удалось подключить YouTube.');
   state.phase = 'loading';
   const frame = state.frame = trailerFrame($('#trl'));
   frame.title = 'YouTube';
   frame.onload = () => {
-    if (!youtubeTrailerActive(state)) return;
+    if (!youtubeTrailerActive(state) || frame !== state.frame || state.phase === 'failed') return;
     if (state.phase === 'loading' && document.activeElement === $('#trlStatus')) frame.focus();
     youtubeTrailerMessage(state, { event:'listening' });
   };
   frame.src = `${YOUTUBE_EMBED_ORIGIN}/embed/${id}?autoplay=1&playsinline=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(location.origin)}&luma_request=${state.request}`;
   state.sample = setInterval(() => youtubeTrailerMessage(state, { event:'listening' }), 500);
-  youtubeTrailerStatus(state, 'Запускаем видео…');
+  youtubeTrailerStatus(state, state.connectText || 'Запускаем видео…');
   state.timer = setTimeout(() => {
-    if (!youtubeTrailerActive(state) || state.phase !== 'loading') return;
+    if (!youtubeTrailerActive(state) || state.phase !== 'loading' || frame !== state.frame) return;
+    if (document.hidden) return youtubeAttemptFailed(state, 'Запуск видео приостановлен.', false);
+    if (state.playerState === 2) {
+      state.phase = 'tap';
+      clearInterval(state.sample);
+      youtubeTrailerStatus(state, 'Нажмите воспроизведение в плеере.');
+      return;
+    }
+    if (state.profiles) return youtubeAttemptFailed(state, 'YouTube не начал воспроизведение. Повторите попытку.');
     clearInterval(state.sample);
     state.phase = 'slow';
     youtubeTrailerStatus(state, 'YouTube загружает видео дольше обычного. Можно подождать или повторить попытку.', true);
-  }, YOUTUBE_PLAY_TIMEOUT);
+  }, state.profiles?.timeout(12000) ?? YOUTUBE_PLAY_TIMEOUT);
+};
+
+window.lumaYoutubePause = () => {
+  const state = youtubeTrailer;
+  if (!state || !youtubeTrailerActive(state)) return;
+  if (state.phase === 'prepare' || state.phase === 'loading') {
+    youtubeAttemptFailed(state, 'Запуск видео приостановлен.', false);
+  } else youtubeTrailerMessage(state, {event:'command',func:'pauseVideo',args:[]});
 };
 
 function closeTrailer() {
@@ -616,7 +653,7 @@ async function detailsEnhance(d, t) {
   // вкладка «Кадры» появляется, когда есть что показать
   if (DX.shots.length > 1 && !$('[data-dtab=shots]')) {
     $('#dTabs [data-dtab=more]')?.insertAdjacentHTML('beforebegin', '<button class="chip f" tabindex="-1" data-dtab="shots" data-k="tab:shots" aria-pressed="false">Кадры</button>');
-    PANELS.shots = (p) => { p.innerHTML = `<div class="track shots2">${DX.shots.map((b, i) => `<div class="shot f" tabindex="-1" data-shotbig="${i}" data-k="sh${i}"><img loading="lazy" src="${esc(TMI(b, 'w780'))}" alt=""></div>`).join('')}</div>`; $$('.shots2 img').forEach((im) => { im.onerror = () => { if (!im.dataset.r) { im.dataset.r = 1; setTimeout(() => { im.src = im.src; }, 2500); } else im.closest('.shot')?.remove(); }; }); };
+    PANELS.shots = (p) => { p.innerHTML = `<div class="track shots2">${DX.shots.map((b, i) => `<div class="shot f" role="button" aria-label="Кадр ${i + 1} из ${DX.shots.length}" tabindex="-1" data-shotbig="${i}" data-k="sh${i}"><img loading="lazy" src="${esc(TMI(b, 'w780'))}" alt=""></div>`).join('')}</div>`; $$('.shots2 img').forEach((im) => { im.onerror = () => { if (!im.dataset.r) { im.dataset.r = 1; setTimeout(() => { im.src = im.src; }, 2500); } else im.closest('.shot')?.remove(); }; }); };
   }
   DX.recsP = Promise.resolve((T.recs || []).filter(x => x.poster_path).map(x => tmdbCard(x,T.kind)).filter(x => x && x.id !== d.id && Number(x.tmdbId) !== T.tmdb));
   // оценки: TMDB, Letterboxd, Rotten Tomatoes, Metacritic

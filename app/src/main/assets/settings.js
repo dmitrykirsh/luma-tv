@@ -14,7 +14,7 @@ const IDB = {
 /* ---------- окна: ввод и подтверждение ---------- */
 function inputDlg({ title, sub, help, fields, ok = 'Сохранить', onOk }) {
   const m = $('#modal');
-  if (route.name === 'settings' && m.classList.contains('hidden')) m.dataset.returnSettings = document.activeElement?.dataset?.k || '';
+  rememberDialogFocus(m);
   m.innerHTML = `<div class="dlg top"><h3>${esc(title)}</h3>${sub ? `<p class="sub">${esc(sub)}</p>` : ''}${help ? `<div class="help">${help}</div>` : ''}
     <div class="fields">${fields.map((f) => `<label for="setting-input-${esc(f.id)}">${esc(f.label)}</label><input class="din f" tabindex="-1" id="setting-input-${esc(f.id)}" data-id="${esc(f.id)}" data-k="in:${esc(f.id)}" type="${f.type === 'password' ? 'password' : 'text'}" value="${esc(f.value || '')}" placeholder="${esc(f.placeholder || '')}" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="next">`).join('')}</div>
     <div class="derr" id="dErr" role="status"></div>
@@ -41,7 +41,13 @@ document.addEventListener('click', async (e) => {
     let msg = null; try { msg = await onOk(vals); } catch { msg = 'Не получилось. Проверьте интернет и попробуйте ещё раз.'; }
     if (window.__in !== dialog || !el.isConnected) return;
     el.disabled = false; el.style.opacity = 1;
-    if (msg) err.textContent = msg; else { ins.forEach(i=>{if(i.type==='password')i.value='';}); window.__in = null; closeDlg(); }
+    if (msg) {
+      err.textContent = msg;
+      // Android WebView сбрасывает фокус при временном отключении кнопки.
+      if (document.activeElement === document.body) {
+        (ins.find(i => !i.value.trim()) || ins[0] || el).focus({preventScroll:true});
+      }
+    } else { ins.forEach(i=>{if(i.type==='password')i.value='';}); window.__in = null; closeDlg(); }
   }
 });
 

@@ -20,8 +20,6 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
-import androidx.webkit.ProxyConfig
-import androidx.webkit.ProxyController
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -37,10 +35,7 @@ import java.util.concurrent.atomic.AtomicReference
  */
 class MainActivity : Activity() {
     private lateinit var web: WebView
-    private val youtubeProxyLock = Any()
-    private var youtubeConnection: YoutubeConnection? = null
-    private var youtubeProxy: Process? = null
-    private var youtubeProxyGeneration = 0
+    private lateinit var youtube: YoutubePlayback
     private var importServer: ImportServer? = null
     private var injected: String = ""
     private var embedCss: String = ""
@@ -97,6 +92,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         net = NetProxy(this)
+        youtube = YoutubePlayback(this, net)
         pendingLink.set(linkOf(intent).orEmpty())
         embedCss = try { assets.open("embed-theme.css").bufferedReader().readText() } catch (_: Exception) { "" }
         // страница плеера не видит наши шрифты: Inter (400 и 600, кириллица и латиница) вшиваем в её стили
@@ -138,6 +134,12 @@ class MainActivity : Activity() {
                 override fun getDefaultVideoPoster() = android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
             }
             webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                    // Called for main-frame navigation, never for a trailer iframe.
+                    youtube.stop()
+                    super.onPageStarted(view, url, favicon)
+                }
+
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
                     // Only report the embed document for this attempt. Slow thumbnails and
                     // errors from a previously closed player must not fail the new trailer.
@@ -170,7 +172,7 @@ class MainActivity : Activity() {
                     // load its scripts, images and other resources through WebView.
                     if (request.method == "GET" && rh.endsWith(".ytimg.com") &&
                         request.url.path.orEmpty().startsWith("/vi/") &&
-                        synchronized(youtubeProxyLock) { youtubeProxy == null }) return ytImage(request)
+                        !youtube.active) return ytImage(request)
                     if (net.handles(request)) return net.serve(request)
                     loader.shouldInterceptRequest(request.url)?.let { return it }
                     val host = request.url.host ?: return null
@@ -259,29 +261,6 @@ class MainActivity : Activity() {
         } catch (_: Exception) { null }
     }
 
-    private fun releaseYoutubeLocked() {
-        youtubeConnection?.close()
-        youtubeConnection = null
-        youtubeProxy?.destroy()
-        youtubeProxy = null
-    }
-
-    private fun stopYoutubeProxy() {
-        val generation = synchronized(youtubeProxyLock) {
-            youtubeProxyGeneration++
-            releaseYoutubeLocked()
-            youtubeProxyGeneration
-        }
-        clearYoutubeProxyOverride(generation)
-    }
-
-    private fun clearYoutubeProxyOverride(generation: Int) = runOnUiThread {
-        if (synchronized(youtubeProxyLock) { generation != youtubeProxyGeneration }) return@runOnUiThread
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
-            try { ProxyController.getInstance().clearProxyOverride(androidx.core.content.ContextCompat.getMainExecutor(this)) {} } catch (_: Exception) {}
-        }
-    }
-
     private fun js(code: String) = runOnUiThread { web.evaluateJavascript(code, null) }
 
     private fun <T> onMain(block: () -> T): T {
@@ -314,53 +293,16 @@ class MainActivity : Activity() {
         /** Снимок для лаунчера (см. LumaFeed). */
         @JavascriptInterface fun publish(json: String) { Thread { LumaFeed.write(this@MainActivity, json) }.start() }
         /** YouTube использует отдельный loopback-процесс только во время просмотра. */
-        @JavascriptInterface fun prepareYoutubeEmbed(id: String) = startYoutubeEmbed(id, 0)
-        @JavascriptInterface fun prepareYoutubeTrailer(id: String, request: Int) = startYoutubeEmbed(id, request)
-        private fun startYoutubeEmbed(id: String, request: Int) {
+        @JavascriptInterface fun prepareYoutubeEmbed(id: String) = startYoutubeEmbed(id, 0, 0)
+        @JavascriptInterface fun prepareYoutubeTrailer(id: String, request: Int) = startYoutubeEmbed(id, request, 0)
+        @JavascriptInterface fun prepareYoutubeProfile(id: String, request: Int, profile: Int) = startYoutubeEmbed(id, request, profile)
+        private fun startYoutubeEmbed(id: String, request: Int, profile: Int) {
             if (!id.matches(Regex("[A-Za-z0-9_-]{11}"))) return
-            val generation = synchronized(youtubeProxyLock) { youtubeProxyGeneration++; releaseYoutubeLocked(); youtubeProxyGeneration }
-            fun report(ok: Boolean) = js("window.lumaYoutubeEmbedReady && window.lumaYoutubeEmbedReady(${JSONObject.quote(id)}, $ok, $request)")
-            fun fail() {
-                val current = synchronized(youtubeProxyLock) {
-                    if (generation == youtubeProxyGeneration) { releaseYoutubeLocked(); true } else false
-                }
-                if (current) { clearYoutubeProxyOverride(generation); report(false) }
+            youtube.prepare(profile) { ok ->
+                js("window.lumaYoutubeEmbedReady && window.lumaYoutubeEmbedReady(${JSONObject.quote(id)}, $ok, $request)")
             }
-            Thread {
-                try {
-                    if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE) || !WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE_REVERSE_BYPASS)) throw IllegalStateException("proxy unsupported")
-                    val port = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
-                    val helper = java.io.File(applicationInfo.nativeLibraryDir, "liblumayoutubeproxy.so")
-                    val args = listOf(helper.absolutePath, "-i", "127.0.0.1", "-p", port.toString(), "--no-udp",
-                        "-d1", "-s1+s", "-s3+s", "-s6+s", "-s9+s", "-s12+s", "-s15+s", "-s20+s", "-s30+s", "-a1")
-                    val processBuilder = ProcessBuilder(args).redirectErrorStream(true)
-                    val process = if (android.os.Build.VERSION.SDK_INT >= 26) processBuilder.redirectOutput(java.io.File(cacheDir, "youtube-proxy.log")).start() else processBuilder.start().also { child ->
-                        Thread { try { child.inputStream.use { input -> java.io.File(cacheDir, "youtube-proxy.log").outputStream().use { output -> input.copyTo(output) } } } catch (_: Exception) {} }.start()
-                    }
-                    synchronized(youtubeProxyLock) { if (generation != youtubeProxyGeneration) { process.destroy(); return@Thread }; youtubeProxy = process }
-                    var available = false
-                    for (attempt in 0 until 20) { try { java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", port), 200) }; available = true; break } catch (_: Exception) { Thread.sleep(100) } }
-                    if (!available) throw IllegalStateException("proxy did not start")
-                    val connection = net.youtubeConnection(port)
-                    synchronized(youtubeProxyLock) {
-                        if (generation != youtubeProxyGeneration) { connection.close(); return@Thread }
-                        youtubeConnection = connection
-                    }
-                    val builder = ProxyConfig.Builder().addProxyRule("http://127.0.0.1:${connection.localPort}").setReverseBypassEnabled(true)
-                    YoutubeConnection.domains.forEach { builder.addBypassRule(it); builder.addBypassRule("*.$it") }
-                    val executor = androidx.core.content.ContextCompat.getMainExecutor(this@MainActivity)
-                    executor.execute {
-                        if (synchronized(youtubeProxyLock) { generation != youtubeProxyGeneration }) return@execute
-                        try {
-                            ProxyController.getInstance().setProxyOverride(builder.build(), executor) {
-                                if (synchronized(youtubeProxyLock) { generation == youtubeProxyGeneration }) report(true)
-                            }
-                        } catch (_: Exception) { fail() }
-                    }
-                } catch (_: Exception) { fail() }
-            }.start()
         }
-        @JavascriptInterface fun clearYoutubeEmbed() = stopYoutubeProxy()
+        @JavascriptInterface fun clearYoutubeEmbed() = youtube.stop()
         /** Явное открытие во внешнем приложении YouTube. */
         @JavascriptInterface fun openYoutube(id: String) {
             if (!id.matches(Regex("[\\w-]{6,20}"))) return
@@ -530,7 +472,7 @@ class MainActivity : Activity() {
 
     override fun onPause() { super.onPause(); np.pause(); web.onPause(); js("window.lumaPause && window.lumaPause()") }
     override fun onResume() { super.onResume(); web.onResume() }
-    override fun onDestroy() { googleOverview?.cancel(); googleOverview = null; stopYoutubeProxy(); importServer?.stop(); syncNet.stopResponder(); syncSrv?.stop(); np.stop(); web.destroy(); super.onDestroy() }
+    override fun onDestroy() { googleOverview?.cancel(); googleOverview = null; youtube.stop(); importServer?.stop(); syncNet.stopResponder(); syncSrv?.stop(); np.stop(); web.destroy(); super.onDestroy() }
 }
 
 

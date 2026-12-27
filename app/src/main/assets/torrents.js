@@ -114,6 +114,7 @@ async function renderTorrents(r, t) {
 window.RENDER.torrents = renderTorrents;
 
 function trPaint(st) {
+  const restore = !!document.activeElement?.closest('.torrent-tv-page');
   const d = TRS.d, inf = TRS.inf;
   const head = `<div class="trh"><div class="trp"><img src="${esc(posterOf(d))}" alt="" onerror="this.remove()"></div>
     <div class="trt"><div class="person-kicker">ИСТОЧНИКИ · ТОРРЕНТЫ</div><h1>${esc(d.name)}</h1>${d.origin_name||inf.name_eng?`<p class="tr-original">${esc(d.origin_name||inf.name_eng)}</p>`:''}
@@ -122,7 +123,7 @@ function trPaint(st) {
   // заглушка: сервер не готов
   if (!st.installed || !st.running) {
     const needInstall = !st.installed;
-    view.innerHTML = `<div class="page torrent-tv-page">${head}<div class="trempty f" tabindex="-1" data-k="tr:empty">
+    view.innerHTML = `<div class="page torrent-tv-page">${head}<div class="trempty">
       <div class="tre-ic">${ico('magnet')}</div>
       <h2>${needInstall ? 'Торренты ещё не подключены' : 'Сервер торрентов выключен'}</h2>
       <p>${needInstall
@@ -132,6 +133,7 @@ function trPaint(st) {
         ${needInstall ? '' : `<button class="btn primary f" tabindex="-1" data-tr="open" data-k="tr:open">${ico('play')}Запустить TorrServe</button>`}
         <button class="btn ${needInstall ? 'primary' : ''} f" tabindex="-1" data-tr="setup" data-k="tr:setup">${ico('gear')}Настройки торрентов</button>
       </div></div></div>`;
+    if (restore) $('[data-tr="open"],[data-tr="setup"]')?.focus({preventScroll:true});
     return;
   }
 
@@ -145,6 +147,10 @@ function trPaint(st) {
       <button class="chip fl f ${TRS.rusOnly ? 'on' : ''}" tabindex="-1" data-tr="rus" data-k="tr:rus"><small>Звук</small>${TRS.rusOnly ? 'С русским' : 'Любой'}<i>▾</i></button>
     </div>
     <div id="trList"><div class="empty"><div class="spin"></div></div></div></div>`;
+  if (restore) {
+    const active = $('[data-tr="seas"].on') || $('[data-tr="find"]');
+    active?.focus({preventScroll:true});
+  }
   trLoad();
 }
 async function trLoad() {
@@ -180,17 +186,22 @@ function trPaintList() {
 async function trAdd(x) {
   const t = ++TRS.adding;
   const modal = $('#modal');
+  rememberDialogFocus(modal);
   modal.innerHTML = `<div class="dlg"><h3>Добавляем раздачу</h3><p class="sub">${esc(x.Title.slice(0, 90))}</p>
-    <div class="trwait"><div class="spin"></div><span id="trwMsg">Соединяемся с TorrServe…</span></div></div>`;
+    <div class="trwait" role="status"><div class="spin"></div><span id="trwMsg">Соединяемся с TorrServe…</span></div>
+    <button class="btn f" tabindex="-1" data-trno="1" data-k="tr:cancel">Отмена</button></div>`;
   modal.classList.remove('hidden');
-  const close = () => { if (TRS.adding === t) { modal.classList.add('hidden'); } };
-  const msg = (s) => { const m = $('#trwMsg'); if (m && TRS.adding === t) m.textContent = s; };
+  $('[data-trno]', modal)?.focus({preventScroll:true});
+  const status = $('#trwMsg', modal);
+  const waiting = () => TRS.adding === t && status.isConnected && !modal.classList.contains('hidden');
+  const close = () => { if (waiting()) closeDlg(); };
+  const msg = (s) => { if (waiting()) status.textContent = s; };
   try {
     const link = x.MagnetUri || x.Link;
     msg('Соединяемся с TorrServe…');
     // add качает метаданные раздачи: на популярных раздачах это секунды, на пустых — долго; таймаут большой
     const added = await trApi('/torrents', 'POST', JSON.stringify({ action: 'add', link, save_to_db: true, title: x.Title.slice(0, 120) }));
-    if (TRS.adding !== t) return;
+    if (!waiting()) return;
     const hash = added.hash || added.Hash;
     if (!hash) throw new Error('no hash');
     const info = { hash, name: added.name || added.title || x.Title, files: trFilesOf(added), magnet: link };
@@ -199,13 +210,15 @@ async function trAdd(x) {
     for (let i = 0; !info.files.length && i < 45; i++) {
       msg('Загружаем сведения о раздаче… ' + (i ? i * 2 + ' с' : 'подключаемся к пирам'));
       await wait(2000);
+      if (!waiting()) return;
       try { const got = await trApi('/torrents', 'POST', JSON.stringify({ action: 'get', hash })); info.files = trFilesOf(got); info.name = got.name || info.name; } catch {}
-      if (TRS.adding !== t) return;
+      if (!waiting()) return;
     }
     if (!info.files.length) throw new Error('не удалось получить сведения о раздаче');
     close();
     trPickFile(info);
   } catch (e) {
+    if (!waiting()) return;
     close();
     toast('Не удалось добавить раздачу: ' + (e.message || 'ошибка'));
   }
@@ -268,6 +281,7 @@ function trPickFile(info) {
     html += `<div class="nm-list trfiles">${ordered.map((f) => `<button class="nm-r f" tabindex="-1" data-trf="${f.id}" data-k="trf:${f.id}"><i></i><span>${esc((f.path || '').split('/').pop())}</span><small>${trGb(f.length)}</small></button>`).join('')}</div>`;
   }
   html += `<div class="dbtns"><button class="btn f" tabindex="-1" data-trno="1" data-k="trf:no">Отмена</button></div></div>`;
+  rememberDialogFocus(modal);
   modal.innerHTML = html; modal.classList.remove('hidden');
   window.__trPick = { info };
   $('.nm-r', modal)?.focus({ preventScroll: true });
@@ -327,7 +341,16 @@ document.addEventListener('click', async (e) => {
     if (b) { b.innerHTML = `<small>Звук</small>${TRS.rusOnly ? 'С русским' : 'Любой'}<i>▾</i>`; b.classList.toggle('on', TRS.rusOnly); b.focus({ preventScroll: true }); }
     return;
   }
-  if (a === 'open') { NATIVE.torrOpen(); toast('Запускаем TorrServe…'); setTimeout(async () => { const st = await trState(true); trPaint(st); }, 4000); return; }
+  if (a === 'open') {
+    const token = TRS.token;
+    NATIVE.torrOpen(); toast('Запускаем TorrServe…');
+    setTimeout(async () => {
+      if (!alive(token)) return;
+      const st = await trState(true);
+      if (alive(token)) trPaint(st);
+    }, 4000);
+    return;
+  }
   if (a === 'setup') { go('settings', { sec: 'torrents' }); return; }
   if (el.dataset.trr !== undefined && TRS.list) { const x = TRS.list[+el.dataset.trr]; if (x) trAdd(x); return; }
 });

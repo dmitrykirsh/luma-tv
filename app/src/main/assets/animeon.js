@@ -322,7 +322,7 @@ async function tvAnimeOnTitle(item, request = aoCall) {
   const names = [detail.title,detail.titleOrig,...(detail.aliases || []),current?.name];
   return names.some(title => titles.has(key(title))) ? detail : null;
 }
-window.lumaAnimeHome = async () => ((await aoCall('catalog', { sort:'popular', limit:20 })).items || []).map(aoCompactToTv);
+window.lumaAnimeHome = async () => ((await aoCall('catalog', { sort:'votes', limit:20 })).items || []).map(aoCompactToTv);
 window.lumaAnimeSuggestions = async lists => {const all=await Promise.all(lists.map(l=>aoCall('collection',l.url.slice(8)).then(c=>c?.items||[]).catch(()=>[]))),seen=new Set(),items=[];for(let i=0;i<300&&items.length<20;i++){let found=false;for(const list of all){const x=list[i];if(!x)continue;found=true;if(!x.slug||seen.has(x.slug)||wasOpened(x))continue;seen.add(x.slug);items.push(aoCompactToTv(x));if(items.length>=20)break;}if(!found)break;}return items;};
 function aoFollowupsFor(ao,history,done,opened){
   if(!ao?.franchise||!ao.episodes?.length||!['released','finished'].includes(String(ao.status||'').toLowerCase()))return [];

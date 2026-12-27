@@ -222,7 +222,8 @@ window.npState = (s) => {
   }
   $('#np .np-load').classList.toggle('hidden', !(s.b && s.p < 1500) || false);
   $('#np .np-buf').classList.toggle('hidden', !(s.b && s.p >= 1500));
-  const pb = $('[data-np=toggle]'); if (pb) pb.innerHTML = s.w ? NPI.pause : NPI.play;
+  const pb = $('[data-np=toggle]');
+  if (pb && pb.ariaLabel !== npToggleLabel()) npPaintToggle(pb);
   npSkipCheck(p);
   // место просмотра раз в 5 секунд; пока плеер не перемотан на сохранённое место, начало ролика прогресс не затирает
   if (Date.now() - NP.lastSave > 5000 && d > 120 && s.p > 3000) { NP.lastSave = Date.now(); storeProgress(NP.key, p, d); }
@@ -236,7 +237,16 @@ window.npEvent = (ev, msg) => {
   else if (ev === 'promoVerificationError') { toast('Не удалось проверить этот поток.'); npClose(); }
   else if (ev === 'fallback') toast('Видео 1080p не запустилось, включаем обычный поток')
   else if (ev === 'error') npFail('Ошибка воспроизведения' + (msg ? ' (' + msg + ')' : ''));
-  else if (ev === 'tracks') { if (NP.aoAudioIndex != null) npApplyAoAudio(); npApplyPrefs(); if (NP.menu) { const focused=document.activeElement?.closest?.('#npMenu') ? document.activeElement.dataset.k : null; renderNpMenu(false); if(focused)$$('#npMenu .f').find(x=>x.dataset.k===focused)?.focus({preventScroll:true}); } }
+  else if (ev === 'tracks') {
+    if (NP.aoAudioIndex != null) npApplyAoAudio();
+    npApplyPrefs();
+    if (NP.menu && ['audio','subs','quality'].includes(NP.menu)) {
+      const focused = document.activeElement?.closest?.('#npMenu') ? document.activeElement.dataset.k : null;
+      renderNpMenu(false);
+      ($$('#npMenu .f').find(x=>x.dataset.k===focused) || $('#npMenu .nm-r.on') || $('#npMenu .f'))?.focus({preventScroll:true});
+    }
+    if (!$('#np .np-osd')?.classList.contains('hidden')) npPaintChips();
+  }
 };
 function npSkipCheck(p) {
   const btn = $('#np .np-skip'); if (!btn) return;
@@ -278,7 +288,7 @@ function npOfferNext(){
   if(npNextTimer)return;
   const box=$('#npNext');if(!box)return;const token=NP.token,deadline=Date.now()+10000;
   let label='Следующая серия';if(NP.torr?.files){const next=NP.torr.files[NP.torr.idx+1];label=String(next?.name||next?.path||label).split(/[\\/]/).pop();}else{const list=npList(),i=list.findIndex(([s,e])=>String(s)===String(NP.season)&&String(e)===String(NP.episode)),n=list[i+1];if(n)label=NP.d?._ao?'Серия '+n[1]:'Сезон '+n[0]+' · серия '+n[1];}
-  $('b',box).textContent=label;$('[data-nextchoice=now]',box).textContent=NP.rutube?'Выбрать видео':'Смотреть сейчас';closeNpMenu(true);box.classList.remove('hidden');NP.mode='next';clearTimeout(NP.ctlT);$('#np .np-osd')?.classList.add('hidden');
+  $('b',box).textContent=label;$('[data-nextchoice=now]',box).textContent=NP.rutube||NP.d?._vk?'Выбрать видео':'Смотреть сейчас';closeNpMenu(true);box.classList.remove('hidden');NP.mode='next';clearTimeout(NP.ctlT);$('#np .np-osd')?.classList.add('hidden');
   const update=()=>{if(!NP.on||NP.token!==token){npCancelNext(false);return;}const left=Math.max(0,Math.ceil((deadline-Date.now())/1000));$('p',box).textContent=(NP.rutube||NP.d?._vk?'Выбор видео через ':'Запуск через ')+left+' с';if(!left){npCancelNext(false);if(!npNext(1))npClose();}};
   update();npNextTimer=setInterval(update,250);$('[data-nextchoice=now]')?.focus({preventScroll:true});
 }
@@ -325,6 +335,8 @@ function npApplyPrefs() {
 
 /* ---------- интерфейс ---------- */
 const NPI = {
+  prev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h2v14H4zm15 0v14L8 12z"/></svg>',
+  next: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 5h2v14h-2zM5 5l11 7-11 7z"/></svg>',
   play: '<svg viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></svg>', pause: '<svg viewBox="0 0 24 24"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>',
   back: '<svg viewBox="0 0 24 24"><path d="M11 5L4 12l7 7M20 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   fwd: '<svg viewBox="0 0 24 24"><path d="M13 5l7 7-7 7M4 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
@@ -369,19 +381,26 @@ function npPaintChips() {
   let tr = {}; try { tr = JSON.parse(NATIVE.npTracks()); } catch { return; }
   const set = (a, label, val) => { const b = $(`[data-np=${a}]`); if (b) b.innerHTML = esc(label) + (val ? ` <em>${esc(val)}</em>` : ''); };
   const aud = (tr.audio || []).find((x) => x.sel), txt = (tr.text || []).find((x) => x.sel);
-  set('audio', 'Звук', NP.kodik ? NP.kodik.voice : aud ? npAudioName(aud).replace(/^Рус\. (.+) · Русский$/, 'Рус. $1') : '');
+  set('audio', 'Звук', NP.kodik ? NP.kodik.voice : NP.d?._ao && NP.aoVoice ? NP.aoVoice : aud ? npAudioName(aud).replace(/^Рус\. (.+) · Русский$/, 'Рус. $1') : '');
   set('subs', 'Субтитры', tr.textOff || !txt ? 'выкл' : npSubtitleName(txt).replace(/\s*-\s*\d+$/, ''));
   set('quality', 'Качество', NP.kodik ? NP.kodik.quality+'p' : tr.autoVideo ? 'авто' + (NP.st.vh ? ' · ' + NP.st.vh + 'p' : '') : (NP.st.vh ? NP.st.vh + 'p' : ''));
   set('speed', 'Скорость', Math.abs((tr.speed || 1) - 1) < 0.01 ? '' : (tr.speed || 1) + '×');
+  set('sleep', 'Сон', npSleepDeadline ? Math.max(1,Math.ceil((npSleepDeadline-Date.now())/60000))+' мин' : '');
+}
+function npToggleLabel() { return NP.st.w ? 'Пауза' : 'Воспроизвести'; }
+function npPaintToggle(button) {
+  button.setAttribute('aria-label', npToggleLabel());
+  button.innerHTML = NP.st.w ? NPI.pause : NPI.play;
 }
 function renderNpButtons() {
   const ep = !!NP.season || !!(NP.torr && NP.torr.files && NP.torr.files.length > 1);
   const sourceMenu = !!NP.key && !NP.torr && !NP.kodik && tvVodSupported(NP.d);
-  $('#npBtns').innerHTML = `${ep ? `<button class="npb f" tabindex="-1" data-np="prev" data-k="npb:prev" title="Предыдущая серия">⏮</button>` : ''}
+  const prev = NP.torr ? NP.torr.idx > 0 : ep && npList().findIndex(([s,e]) => s == NP.season && e == NP.episode) > 0;
+  $('#npBtns').innerHTML = `${prev ? `<button class="npb f" tabindex="-1" data-np="prev" data-k="npb:prev" title="Предыдущая серия">${NPI.prev}</button>` : ''}
     <button class="npb f" tabindex="-1" data-np="back10" data-k="npb:b" title="−10 с">${NPI.back}</button>
-    <button class="npb big f" tabindex="-1" data-np="toggle" data-k="npb:t">${NP.st.w ? NPI.pause : NPI.play}</button>
+    <button class="npb big f" tabindex="-1" data-np="toggle" data-k="npb:t"></button>
     <button class="npb f" tabindex="-1" data-np="fwd10" data-k="npb:f" title="+10 с">${NPI.fwd}</button>
-    ${ep ? `<button class="npb f" tabindex="-1" data-np="next" data-k="npb:n" title="Следующая серия">⏭</button>` : ''}
+    ${ep && npHasNext() ? `<button class="npb f" tabindex="-1" data-np="next" data-k="npb:n" title="Следующая серия">${NPI.next}</button>` : ''}
     <span class="npsp"></span>
     ${ep ? '<button class="npb txt f" tabindex="-1" data-np="eps" data-k="npb:eps">Серии</button>' : ''}
     ${sourceMenu ? '<button class="npb txt f" tabindex="-1" data-np="source" data-k="npb:source" aria-haspopup="dialog">Источник <em>'+tvVodName(tvVodProvider(NP.d))+'</em></button>' : ''}
@@ -389,10 +408,25 @@ function renderNpButtons() {
     <button class="npb txt f" tabindex="-1" data-np="audio" data-k="npb:a">Звук</button><button class="npb txt f" tabindex="-1" data-np="processing" data-k="npb:processing">Динамика</button>
     <button class="npb txt f" tabindex="-1" data-np="subs" data-k="npb:s">Субтитры</button>
     <button class="npb txt f" tabindex="-1" data-np="quality" data-k="npb:q">Качество</button>
-    <button class="npb txt f" tabindex="-1" data-np="sleep" data-k="npb:sleep">Сон${npSleepDeadline?' · '+Math.max(1,Math.ceil((npSleepDeadline-Date.now())/60000))+' мин':''}</button>
+    <button class="npb txt f" tabindex="-1" data-np="sleep" data-k="npb:sleep">Сон</button>
     <button class="npb txt f" tabindex="-1" data-np="speed" data-k="npb:sp">Скорость</button>`;
+  npPaintToggle($('[data-np=toggle]'));
 }
-function npShow(preserveSubShift=false) { NATIVE.npCmd('cinemaNight',npPrefs().cinemaNight?1:0); NATIVE.npCmd('cinemaBoost',Number(npPrefs().cinemaBoost)||1); if ($('#np').classList.contains('hidden')) NP.returnFocus=document.activeElement?.dataset?.k||''; NP.finishedKey=''; if(preserveSubShift)npDrawCue('');else npResetExternalSub(); NP.src=null; window.pauseDetailBackground?.(); $('#np').classList.remove('hidden'); $('#np .np-pause')?.classList.add('hidden'); document.body.classList.add('np'); npApplySubSize(); npSubLast = null; window.npCue(''); }
+function npShow(preserveSubShift=false) {
+  clearTimeout(NP.ctlT);
+  NATIVE.npCmd('cinemaNight',npPrefs().cinemaNight?1:0);
+  NATIVE.npCmd('cinemaBoost',Number(npPrefs().cinemaBoost)||1);
+  if ($('#np').classList.contains('hidden')) NP.returnFocus=document.activeElement?.dataset?.k||'';
+  NP.finishedKey=''; NP.skipSec=null; NP.src=null;
+  if (preserveSubShift) npDrawCue(''); else npResetExternalSub();
+  window.pauseDetailBackground?.();
+  $('#np').classList.remove('hidden');
+  for (const el of $$('#np .np-pause,#np .np-skip,#np .np-buf,#np .np-thumb')) el.classList.add('hidden');
+  $('#np .mark').classList.remove('on');
+  $('#np .pos').style.width='0';
+  $('#np .t0').textContent='0:00'; $('#np .t1').textContent='–:––';
+  document.body.classList.add('np'); npApplySubSize(); npSubLast = null; window.npCue('');
+}
 function npOsd(ms = 4000) { tick(); npPaintChips();
   const o = $('#np .np-osd'); if (!o) return;
   o.classList.remove('hidden'); clearTimeout(NP.osdT);
@@ -413,7 +447,9 @@ function openNpMenu(kind) {
   $('#npMenu').classList.remove('hidden'); renderNpMenu(true);
 }
 function closeNpMenu(silent) {
+  if (NP.menu === 'reserve') window.aoReserveContext = null;
   NP.menu = ''; const m = $('#npMenu'); if (m) { m.classList.add('hidden'); m.innerHTML = ''; }
+  if (!silent) npPaintChips();
   if (!silent) { NP.mode = 'ctl'; ($(`[data-np=${NP.lastBtn}]`) || $('[data-np=toggle]'))?.focus({ preventScroll: true }); clearTimeout(NP.ctlT); NP.ctlT = setTimeout(npLeaveCtl, 9000); }
 }
 function renderNpMenu(focusCur) {
@@ -422,7 +458,12 @@ function renderNpMenu(focusCur) {
   let tr = {}; try { tr = JSON.parse(NATIVE.npTracks()); } catch {}
   let html = '', title = '';
   const row = (label, sel, attrs, sub) => `<button class="nm-r f ${sel ? 'on' : ''}" tabindex="-1" ${attrs} data-k="nm:${esc(attrs)}"><i>${sel ? '✓' : ''}</i><span>${esc(label)}</span>${sub ? `<small>${esc(sub)}</small>` : ''}</button>`;
-  if (NP.menu === 'audio' && NP.kodik) {
+  if (NP.menu === 'reserve' && window.aoReserveContext) {
+    const { message, episode, choices } = window.aoReserveContext;
+    title = 'Резервный плеер';
+    html = '<div class="nm-e">' + esc(message) + '. Выберите озвучку для серии ' + esc(episode || 1) + '</div>' +
+      choices.map(v => row(v,false,`data-aoreservevoice="${esc(v)}"`)).join('');
+  } else if (NP.menu === 'audio' && NP.kodik) {
     title='Озвучка';const ep=String(NP.episode||1),a=NP.d._ao?.voiceNames||[],voices=a.filter(v=>NP.d._ao.voices[v]?.[ep]);
     html=voices.length?voices.map(v=>row(v,v===NP.kodik.voice,`data-kodikvoice="${esc(v)}"`)).join(''):'<div class="nm-e">Озвучек нет</div>';
   } else if (NP.menu === 'audio' && NP.d?._ao && !NP.rutube) {
@@ -431,9 +472,16 @@ function renderNpMenu(focusCur) {
   } else if (NP.menu === 'audio') {
     title = 'Звук';
     const list = (tr.audio || []).slice().sort((a, b) => a.i - b.i);
-    html = list.length ? list.map((a) => row(npAudioName(a), a.sel, `data-nsel="audio" data-g="${a.g}" data-t="${a.t}" data-pref="${esc(npAudioName(a))}"`, a.ch > 2 ? '5.1' : '')).join('') : '<div class="nm-e">Дорожек нет</div>';
+    html = list.length ? list.map((a) => row(npAudioName(a), a.sel, `data-nsel="audio" data-g="${a.g}" data-t="${a.t}" data-pref="${esc(npAudioName(a))}"`, a.ch > 2 ? a.ch + ' кан.' : '')).join('') : '<div class="nm-e">Дорожек нет</div>';
   } else if (NP.menu === 'processing') {
-    title='Динамика звука'; html=row('Выравнивание громкости',!!npPrefs().cinemaNight,`data-nnight="${npPrefs().cinemaNight ? 0 : 1}" role="switch" aria-checked="${!!npPrefs().cinemaNight}"`,'Делает тихие и громкие моменты ближе по уровню')+'<h4 class="nm-h">Усиление</h4>'+[100,125,150,175,200].map(v=>row(v+'%',(Number(npPrefs().cinemaBoost)||1)*100===v,`data-nboost="${v}"`)).join('');
+    title = 'Динамика звука';
+    const prefs = npPrefs(), night = !!prefs.cinemaNight;
+    html = `<button class="nm-r nm-night f${night ? ' on' : ''}" tabindex="-1" data-k="nm:night" data-nnight="${night ? 0 : 1}"
+      role="switch" aria-checked="${night}" aria-labelledby="nightLabel" aria-describedby="nightHint">
+      <span id="nightLabel">Выравнивание громкости</span><i aria-hidden="true"></i>
+      <small id="nightHint">Уменьшает разницу между тихими и громкими звуками.</small>
+    </button><h4 class="nm-h">Усиление</h4>` +
+      [100,125,150,175,200].map(v => row(v + '%', (Number(prefs.cinemaBoost) || 1) * 100 === v, `data-nboost="${v}"`)).join('');
   } else if (NP.menu === 'subs') {
     title = 'Субтитры';
     const list = tr.text || [];
@@ -442,7 +490,7 @@ function renderNpMenu(focusCur) {
     if(!tr.textOff && list.some(x=>x.sel))html+='<h4 class="nm-h">Синхронизация</h4>'+row('Раньше на 0,5 с',false,'data-nshift="-0.5"')+row('Сдвиг: '+(npSubShift>0?'+':'')+npSubShift.toFixed(1)+' с · сброс',false,'data-nshift="reset"')+row('Позже на 0,5 с',false,'data-nshift="0.5"');
     html += '<h4 class="nm-h">Размер</h4>' + NP_SUB_SIZES.map(([k, l]) => row(l, (npPrefs().subSize || 'm') === k, `data-nsize="${k}"`)).join('');
   } else if (NP.menu === 'quality' && NP.kodik) {
-    title='Качество';html=NP.kodik.levels.map(x=>row(x.quality+'p',x.quality===NP.kodik.quality,`data-kodikquality="${x.quality}"`)).join('');
+    title='Качество';html=NP.kodik.levels.map(x=>row(x.quality+'p',x.quality===NP.kodik.quality,`data-kodikquality="${x.quality}"`)).join('') || '<div class="nm-e">Вариантов качества нет</div>';
   } else if (NP.menu === 'quality') {
     title = 'Качество' + (NP.st.vh ? ' · сейчас ' + NP.st.vh + 'p' : '');
     const seenH = new Set(), list = (tr.video || []).slice().sort((a, b) => b.h - a.h || Number(b.sel) - Number(a.sel)).filter((v) => { if (seenH.has(v.h)) return false; seenH.add(v.h); v.sel = (tr.video || []).some((x) => x.h === v.h && x.sel); return true; });
@@ -452,25 +500,30 @@ function renderNpMenu(focusCur) {
     html = NP_SPEEDS.map((x) => row(x === 1 ? 'Обычная' : x + '×', Math.abs((tr.speed || 1) - x) < 0.01, `data-nspeed="${x}"`)).join('');
   } else if (NP.menu === 'sleep') {
     title='Таймер сна';const remaining=npSleepDeadline?Math.max(1,Math.ceil((npSleepDeadline-Date.now())/60000)):0;
-    html=[0,15,30,45,60].map(x=>row(x?x+' минут':'Выключен',x===0?!remaining:remaining===x,`data-nsleep="${x}"`)).join('');
+    html=[0,15,30,45,60].map(x=>row(x?x+' минут':remaining?'Выключить':'Выключен',x===0?!remaining:remaining===x,`data-nsleep="${x}"`,!x&&remaining?'Осталось '+remaining+' мин':'')).join('');
   } else if (NP.menu === 'eps' && NP.torr?.files?.length) {
     title = 'Файлы раздачи';
     html = NP.torr.files.map((f,i)=>row(String(f.path||f.name||('Файл '+(i+1))).split(/[\\/]/).pop(),i===NP.torr.idx,`data-ntorrindex="${i}"`)).join('');
+  } else if (NP.menu === 'eps' && !NP.seasons?.length) {
+    title = 'Серии'; html = '<div class="nm-e">Список серий недоступен</div>';
   } else if (NP.menu === 'eps') {
     title = 'Серии';
     box.innerHTML = `<h3>${esc(title)}</h3><div class="seasons" id="npSeasons"></div><div class="epgrid" id="npEps"></div>`;
     const savedDet = det; det = { d: NP.d, seasons: NP.seasons };
     paintEps($('#npSeasons'), $('#npEps'), NP.npSeason || NP.season, 'n', { season: NP.season, episode: NP.episode });
     det = savedDet;
-    if (focusCur) ($('#npEps .ep.cur') || $('#npEps .ep'))?.focus({ preventScroll: true });
+    if (!$('#npEps .ep')) $('#npEps').innerHTML = '<div class="nm-e">Серий пока нет</div>' + row('Назад',false,'data-nback');
+    if (focusCur) ($('#npEps .ep.cur') || $('#npEps .f'))?.focus({ preventScroll: true });
     return;
   }
+  if (!html.includes('<button')) html += row('Назад',false,'data-nback');
   box.innerHTML = `<h3>${esc(title)}</h3><div class="nm-list">${html}</div>`;
   if (focusCur) ($('.nm-r.on', box) || $('.nm-r', box))?.focus({ preventScroll: true });
 }
 document.addEventListener('click', (e) => {
   const el = e.target.closest('.f'); if (!el || !NP.on) return;
   const a = el.dataset.np;
+  if (el.dataset.nback !== undefined) { closeNpMenu(); return; }
   if (a) {
     NP.lastBtn = a;
     if (a === 'toggle') NATIVE.npCmd('toggle', 0);
@@ -486,7 +539,7 @@ document.addEventListener('click', (e) => {
   }
   if(el.dataset.kodikvoice && NP.kodik){const voice=el.dataset.kodikvoice,d=NP.d,seasons=NP.seasons,season=NP.season,episode=NP.episode,restoreState=npPlaybackState();tvAoWatchPrefSet(d,{mode:'reserve',voice});closeNpMenu(true);npClose(true);playAnimeReserve(d,seasons,season,episode,{voice,restoreState});return;}
   if(el.dataset.kodikquality && NP.kodik){const level=NP.kodik.levels.find(x=>x.quality===Number(el.dataset.kodikquality));if(!level)return;const pos=NP.st.p||0,wasPlaying=NP.st.w;let speed=1;try{speed=JSON.parse(NATIVE.npTracks()).speed||1}catch{}NP.kodik.quality=level.quality;npPrefs().quality=level.quality;save();closeNpMenu(true);NATIVE.npStart(JSON.stringify({subtitleShiftMs:npSubShift*1000,url:level.url,ua:NP_UA,referer:'https://kodikplayer.com/',startMs:pos,animeReserve:true,subs:[]}));if(!wasPlaying)NATIVE.npCmd('pause',0);if(speed!==1)NATIVE.npCmd('speed',speed);NP.mode='ctl';renderNpButtons();npOsd(5000);$('[data-np=quality]')?.focus({preventScroll:true});return;}
-  if (el.dataset.aovoice && NP.d?._ao) { const voice=el.dataset.aovoice,restoreState=npPlaybackState(); npRememberPosition(); closeNpMenu(true); playAnimeOn(NP.d,NP.seasons,NP.season,NP.episode,{voice,restoreState}); return; }
+  if (el.dataset.aovoice && NP.d?._ao) { const voice=el.dataset.aovoice,restoreState=npPlaybackState(); npRememberPosition(); closeNpMenu(); playAnimeOn(NP.d,NP.seasons,NP.season,NP.episode,{voice,restoreState}); return; }
   if (el.dataset.ntorrindex !== undefined && NP.torr?.files) { const index=Number(el.dataset.ntorrindex);if(Number.isInteger(index)&&index>=0&&index<NP.torr.files.length){closeNpMenu(true);window.npTorrPlayAt?.(index);}return; }
   if (el.dataset.nshift) { npSubShift=el.dataset.nshift==='reset'?0:Math.max(-30,Math.min(30,npSubShift+Number(el.dataset.nshift)));NATIVE.npCmd('subtitleShift',npSubShift*1000);const key=el.dataset.nshift;renderNpMenu(false);$(`[data-nshift="${key}"]`)?.focus({preventScroll:true});return; }
   if(el.dataset.nnight!==undefined){npPrefs().cinemaNight=el.dataset.nnight==='1';NATIVE.npCmd('cinemaNight',npPrefs().cinemaNight?1:0);save();renderNpMenu(false);$('[data-nnight]')?.focus({preventScroll:true});return;}
@@ -506,7 +559,7 @@ document.addEventListener('click', (e) => {
 document.addEventListener('click', (e) => {
   const el = e.target.closest('.f'); if (!el || !NP.on || NP.menu !== 'eps') return;
   if (el.dataset.pkSeason && el.dataset.pref === 'n') { e.stopImmediatePropagation(); NP.npSeason = el.dataset.pkSeason; renderNpMenu(false); $(`[data-k="ns${el.dataset.pkSeason}"]`)?.focus({ preventScroll: true }); }
-  else if (el.dataset.ep && el.closest('#npEps')) { e.stopImmediatePropagation(); closeNpMenu(true); playItemNative(NP.d, NP.seasons, el.dataset.season, el.dataset.ep); }
+  else if (el.dataset.ep && el.closest('#npEps')) { e.stopImmediatePropagation(); closeNpMenu(); playItemNative(NP.d, NP.seasons, el.dataset.season, el.dataset.ep); }
 }, true);
 
 /* ---------- перемотка с превью кадров ---------- */
@@ -664,7 +717,8 @@ window.playKodikDirect=async(m,current)=>{
 function openAnimeReserve(d,seasons,season,episode,message='Резервный плеер') {
   const ep=String(episode||1), choices=(d._ao?.voiceNames||[]).filter(v=>d._ao.voices[v]?.[ep]);
   if(!choices.length){toast(message+' · резерв для этой серии отсутствует');return;}
-  window.aoReserveContext={d,seasons,season,episode};
+  window.aoReserveContext={d,seasons,season,episode,message,choices};
+  if (NP.on) { openNpMenu('reserve'); return; }
   dlg('<h3>'+esc(message)+'</h3><p class="sub">Выберите озвучку для серии '+esc(ep)+'</p><div class="cmenu">'+choices.map(v=>'<button class="btn f" tabindex="-1" data-aoreservevoice="'+esc(v)+'" data-k="ao-reserve:'+esc(v)+'">'+esc(v)+'</button>').join('')+'</div>');
 }
 function playAnimeReserve(d,seasons,season,episode,opts={}) {
@@ -675,7 +729,14 @@ function playAnimeReserve(d,seasons,season,episode,opts={}) {
   delete item._rutube; delete item._vk;
   if(NP.on)npClose(true);toast('Резервный плеер · '+voice);return npOrigPlayItem(item,seasons,season,episode,opts);
 }
-document.addEventListener('click',e=>{const el=e.target.closest('[data-aoreservevoice]');if(!el || !window.aoReserveContext)return;const ctx=window.aoReserveContext;window.aoReserveContext=null;const voice=el.dataset.aoreservevoice;closeDlg();tvAoWatchPrefSet(ctx.d,{mode:'reserve',voice});playAnimeReserve(ctx.d,ctx.seasons,ctx.season,ctx.episode,{voice});});
+document.addEventListener('click',e=>{
+  const el=e.target.closest('[data-aoreservevoice]');if(!el || !window.aoReserveContext)return;
+  const ctx=window.aoReserveContext;window.aoReserveContext=null;
+  const voice=el.dataset.aoreservevoice;
+  const restoreState=NP.on && NP.d===ctx.d && NP.season==ctx.season && NP.episode==ctx.episode ? npPlaybackState() : null;
+  if (NP.on) closeNpMenu(); else closeDlg();
+  tvAoWatchPrefSet(ctx.d,{mode:'reserve',voice});playAnimeReserve(ctx.d,ctx.seasons,ctx.season,ctx.episode,{voice,restoreState});
+});
 
 function openReserveControls() {
   if(!playing?.d?._ao || playing.d._aoSource!=='reserve')return;plFrame.blur();window.focus();
@@ -683,5 +744,11 @@ function openReserveControls() {
 }
 document.addEventListener('click',e=>{const el=e.target.closest('[data-reservecontrol]');if(!el||!playing)return;const action=el.dataset.reservecontrol, current=playing;closeDlg();if(action==='episodes')openPick();else if(action==='voices')openAnimeReserve(current.d,current.seasons,current.season,current.episode,'Выберите озвучку');else if(action==='quality') { plFrame.focus();plFrame.contentWindow?.postMessage({lumaCmd:'quality-list'},'*'); } else plFrame.focus();});
 
-function showReserveQuality(data){const options=[...new Set((data.values||[]).map(Number).filter(x=>x>0))].sort((a,b)=>b-a);plFrame.blur();window.focus();if(!options.length){toast('Качество не удалось определить');plFrame.focus();return;}dlg('<h3>Качество</h3><div class="cmenu">'+options.map(n=>'<button class="btn f" tabindex="-1" data-reservequality="'+n+'" data-k="reserve:q:'+n+'">'+n+'p'+(n===data.current?' ✓':'')+'</button>').join('')+'</div>');}
+function showReserveQuality(data) {
+  const options=[...new Set((data.values||[]).map(Number).filter(x=>x>0))].sort((a,b)=>b-a);
+  plFrame.blur();window.focus();
+  if(!options.length){toast('Качество не удалось определить');plFrame.focus();return;}
+  dlg('<h3>Качество</h3><div class="cmenu">'+options.map(n=>'<button class="btn f" tabindex="-1" data-reservequality="'+n+'" data-k="reserve:q:'+n+'" aria-pressed="'+(n===data.current)+'">'+n+'p'+(n===data.current?' ✓':'')+'</button>').join('')+'</div>');
+  $('#modal [data-reservequality][aria-pressed=true]')?.focus({preventScroll:true});
+}
 document.addEventListener('click',e=>{const el=e.target.closest('[data-reservequality]');if(!el)return;const value=Number(el.dataset.reservequality);closeDlg();plFrame.contentWindow?.postMessage({lumaCmd:'quality-set',value},'*');npPrefs().quality=value;save();plFrame.focus();});

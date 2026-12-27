@@ -44,6 +44,7 @@ class MainActivity : Activity() {
     private var googleOverview: GoogleOverview? = null
     private lateinit var np: NativePlayer
     private lateinit var syncNet: SyncNet
+    private var devices: ws.luma.devices.DeviceController? = null
     private lateinit var driveSync: DriveSync
     private val animeOn by lazy { AnimeOnAuth(this) }
     private lateinit var torrent: Torrent
@@ -154,6 +155,11 @@ class MainActivity : Activity() {
                     if (view.visibility != android.view.View.VISIBLE) view.postDelayed({ view.visibility = android.view.View.VISIBLE; js("window.lumaStart && window.lumaStart()") }, 350)
                 }
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                    // The document hosting device controls must always come from bundled assets.
+                    if (request.isForMainFrame && request.url.toString() == "https://liftw.ws/index.html") {
+                        return loader.shouldInterceptRequest(request.url)
+                            ?: WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), "".byteInputStream())
+                    }
                     val rh = request.url.host ?: ""
                     // Some Kodik releases use fetch or HLS instead of XHR. Observe
                     // their actual media manifest even when the page bridge misses it.
@@ -206,7 +212,7 @@ class MainActivity : Activity() {
                 } catch (_: Exception) {}
             }
         }
-        WebView.setWebContentsDebuggingEnabled(true)
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
         rootLayout = FrameLayout(this).apply { setBackgroundColor(Color.BLACK); addView(web, FrameLayout.LayoutParams(-1, -1)) }
         setContentView(rootLayout)
@@ -215,6 +221,7 @@ class MainActivity : Activity() {
         }
         np = NativePlayer(this, rootLayout) { code -> js(code) }
         syncNet = SyncNet { code -> js(code) }
+        devices = ws.luma.devices.DeviceController(this, web, true) { syncNet.scanPeers() }
         driveSync = DriveSync(this) { code -> js(code) }
         torrent = Torrent(this, net) { code -> js(code) }
         web.visibility = android.view.View.INVISIBLE
@@ -318,8 +325,13 @@ class MainActivity : Activity() {
         @JavascriptInterface fun installUpdate(url: String) {
             Thread {
                 try {
-                    val f = java.io.File(cacheDir, "updates/luma-tv-update.apk")
-                    net.download(url, f) { p -> js("window.lumaUpdateState && window.lumaUpdateState({state:'downloading',pct:$p})") }
+                    val updates = ws.luma.devices.DeviceCatalog(applicationContext)
+                    val release = updates.latest(ws.luma.devices.Product.TV)
+                    require(url == release.url) { "Ссылка на релиз устарела. Проверьте обновления." }
+                    val f = updates.download(release, android.os.Build.VERSION.SDK_INT,
+                        android.os.Build.SUPPORTED_ABIS.toSet(), BuildConfig.VERSION_CODE.toLong()) { p ->
+                        js("window.lumaUpdateState && window.lumaUpdateState({state:'downloading',pct:$p})")
+                    }.file
                     if (android.os.Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
                         js("window.lumaUpdateState && window.lumaUpdateState({state:'needperm'})")
                         runOnUiThread { try { startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, android.net.Uri.parse("package:$packageName"))) } catch (_: Exception) {} }
@@ -472,7 +484,8 @@ class MainActivity : Activity() {
 
     override fun onPause() { super.onPause(); np.pause(); web.onPause(); js("window.lumaPause && window.lumaPause()") }
     override fun onResume() { super.onResume(); web.onResume() }
-    override fun onDestroy() { googleOverview?.cancel(); googleOverview = null; youtube.stop(); importServer?.stop(); syncNet.stopResponder(); syncSrv?.stop(); np.stop(); web.destroy(); super.onDestroy() }
+    override fun onDestroy() {
+        devices?.close(); devices = null; googleOverview?.cancel(); googleOverview = null; youtube.stop(); importServer?.stop(); syncNet.stopResponder(); syncSrv?.stop(); np.stop(); web.destroy(); super.onDestroy() }
 }
 
 

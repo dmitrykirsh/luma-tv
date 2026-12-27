@@ -1762,6 +1762,7 @@ function closeDlg() {
 }
 
 window.lumaBack = () => {
+  if (window.lumaDevicePanel?.back()) return true;
   if (window.tvVodBack?.()) return true;
   if (window.npBack && window.npBack()) return true;
   if (window.lightboxBack && window.lightboxBack()) return true;

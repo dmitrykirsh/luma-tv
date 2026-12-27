@@ -115,7 +115,7 @@ window.lumaFilePicked = async (json) => {
 };
 
 /* ---------- экран ---------- */
-const ST_SECTIONS = [['sync', 'Google-аккаунт', 'sync', 'Не подключено'], ['lan', 'Сеть Wi‑Fi', 'tv', 'ПК и телефон'], ['keys', 'Сервисы и ключи', 'key', 'TMDB, OMDb, Trakt, MDBList'], ['channels', 'Каналы', 'live', 'Плейлисты'], ['torrents', 'Торренты', 'magnet', 'TorrServe'], ['look', 'Оформление', 'film', 'Заставка и фон'], ['data', 'Данные', 'trash', 'История и кэш'], ['upd', 'Обновления', 'refresh', 'Версия приложения'], ['about', 'О приложении', 'info', 'Luma TV']];
+const ST_SECTIONS = [['devices', 'Устройства', 'tv', 'ТВ, лаунчер и загрузки'], ['sync', 'Google-аккаунт', 'sync', 'Не подключено'], ['lan', 'Сеть Wi‑Fi', 'tv', 'ПК и телефон'], ['keys', 'Сервисы и ключи', 'key', 'TMDB, OMDb, Trakt, MDBList'], ['channels', 'Каналы', 'live', 'Плейлисты'], ['torrents', 'Торренты', 'magnet', 'TorrServe'], ['look', 'Оформление', 'film', 'Заставка и фон'], ['data', 'Данные', 'trash', 'История и кэш'], ['upd', 'Обновления', 'refresh', 'Версия приложения'], ['about', 'О приложении', 'info', 'Luma TV']];
 let stCur = 'sync';
 function renderSettings3(r, t) {
   stCur = r.sec || stCur || 'sync';
@@ -130,7 +130,11 @@ function paintPane(focusPane = false) {
   const p = $('#stPane'); if (!p) return;
   $$('.st-it').forEach((b) => {const on=b.dataset.st===stCur;b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on));});
   const card = (ic, title, text) => `<div class="sc hero"><div class="sci">${ico(ic)}</div><div><b>${title}</b><p>${text}</p></div></div>`;
-  if (stCur === 'sync') {
+  if (stCur === 'devices') {
+    p.innerHTML = card('tv', 'Устройства Luma', 'Проверьте главный экран этого телевизора, подключите второй ТВ или скачайте Luma для телефона и ПК.') +
+      '<button class="srow f" tabindex="-1" data-sact="devices" data-k="s:devices"><span class="sri">' + ico('tv') + '</span><span><b>Мои устройства</b><small>Подключение по ADB, установка и проверка кнопки «Домой»</small></span><i>›</i></button>' +
+      '<button class="srow f" tabindex="-1" data-sact="downloads" data-k="s:downloads"><span class="sri">' + ico('refresh') + '</span><span><b>Скачать Luma</b><small>Все версии на GitHub и QR-коды</small></span><i>›</i></button>';
+  } else if (stCur === 'sync') {
     p.innerHTML = driveRowsHtml();
   } else if (stCur === 'lan') {
     p.innerHTML = card('tv', 'Синхронизация по Wi-Fi', 'Без аккаунта: Luma на ПК, телефоне и ТВ в одной сети обмениваются данными сами. Подключить устройство нужно один раз.') +
@@ -186,6 +190,11 @@ document.addEventListener('focusin', (e) => {
 });
 document.addEventListener('click', (e) => {
   const el = e.target.closest('.f'); if (!el || route.name !== 'settings') return;
+  if (el.dataset.st === 'devices' || el.dataset.sact === 'devices' || el.dataset.sact === 'downloads') {
+    clearTimeout(stT);
+    window.lumaDevicePanel.open(el.dataset.sact);
+    return;
+  }
   if (el.dataset.st) { stCur = el.dataset.st; paintPane(true); $('#stPane .f')?.focus({ preventScroll: true }); return; }
   if (el.dataset.key) { keyDlg(el.dataset.key); return; }
   const a = el.dataset.sact;
